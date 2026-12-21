@@ -9,6 +9,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 REQUIRED = ("NEO4J_URI", "NEO4J_USERNAME", "NEO4J_PASSWORD")
 MIN_TOKEN_LENGTH = 32
+MIN_SALT_LENGTH = 16
 
 
 def _load_dotenv(path: Path) -> None:
@@ -30,6 +31,7 @@ class Settings:
     neo4j_password: str
     neo4j_database: str
     service_token: str
+    hash_salt: str
     embedding_model: str
     embedding_dim: int
 
@@ -52,6 +54,7 @@ def load_settings() -> Settings:
         neo4j_password=os.environ["NEO4J_PASSWORD"],
         neo4j_database=os.environ.get("NEO4J_DATABASE", "neo4j"),
         service_token=os.environ.get("BRAIN_SERVICE_TOKEN", ""),
+        hash_salt=os.environ.get("BRAIN_HASH_SALT", ""),
         embedding_model=os.environ.get("EMBEDDING_MODEL", "text-embedding-3-small"),
         embedding_dim=dim,
     )

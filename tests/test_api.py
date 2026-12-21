@@ -24,9 +24,10 @@ def auth(settings):
     return {"x-service-token": settings.service_token}
 
 
-def test_short_token_refuses_to_start(settings, driver):
+@pytest.mark.parametrize("field", ["service_token", "hash_salt"])
+def test_short_secrets_refuse_to_start(settings, driver, field):
     with pytest.raises(SystemExit):
-        create_app(dataclasses.replace(settings, service_token="kisa"), driver)
+        create_app(dataclasses.replace(settings, **{field: "kisa"}), driver)
 
 
 def test_health(client, settings):
@@ -71,15 +72,48 @@ def test_malformed_body(client, auth, body):
     assert client.post("/v1/events", json=body, headers=auth).status_code == 422
 
 
-def test_valid_events_wait_for_phase_1(client, auth):
-    events = [envelope(t, copy.deepcopy(p)) for t, p in PAYLOADS.items()]
+PHASE_1_ORDER = ["team.upserted", "player.upserted", "match.upserted", "match_event.upserted",
+                 "fan.upserted", "fan_event.upserted", "consent.changed", "fan_event.deleted", "fan.deleted"]
+
+
+def test_phase_1_batch_applies_in_order(client, auth):
+    events = [envelope(t, copy.deepcopy(PAYLOADS[t]), version=2 if t == "consent.changed" else 1)
+              for t in PHASE_1_ORDER]
     res = client.post("/v1/events", json={"events": events}, headers=auth)
-    assert res.status_code == 501 and res.json()["error"] == "not_implemented"
+    assert res.status_code == 200, res.json()
+    assert res.json() == {"applied": len(events), "skipped": 0}
+    again = client.post("/v1/events", json={"events": events[:4]}, headers=auth)
+    assert again.json() == {"applied": 0, "skipped": 4}
+
+
+def test_batch_stops_at_first_failure_and_keeps_earlier(client, auth):
+    events = [envelope("team.upserted", copy.deepcopy(PAYLOADS["team.upserted"])),
+              envelope("fan_event.upserted", copy.deepcopy(PAYLOADS["fan_event.upserted"])),  # taraftar yok
+              envelope("player.upserted", copy.deepcopy(PAYLOADS["player.upserted"]))]
+    res = client.post("/v1/events", json={"events": events}, headers=auth)
+    assert res.status_code == 422
+    assert res.json() | {"detail": None} == {"error": "fan_not_found", "detail": None, "failedAt": 1,
+                                             "applied": 1, "skipped": 0}
+
+
+def test_later_phase_event_type_is_refused(client, auth):
+    event = envelope("fan_fact.upserted", copy.deepcopy(PAYLOADS["fan_fact.upserted"]))
+    res = client.post("/v1/events", json={"events": [event]}, headers=auth)
+    assert res.status_code == 422 and res.json()["error"] == "unsupported_event"
+
+
+def test_delete_fan_endpoint(client, auth):
+    client.post("/v1/events", json={"events": [envelope("fan.upserted", copy.deepcopy(PAYLOADS["fan.upserted"]))]},
+                headers=auth)
+    assert client.delete(f"/v1/fans/{USER}").status_code == 401
+    assert client.delete(f"/v1/fans/{USER}", headers=auth).json() == {"removed": 1}
+    assert client.delete(f"/v1/fans/{USER}", headers=auth).json() == {"removed": 0}
+    assert client.delete("/v1/fans/not-a-uuid", headers=auth).status_code == 422
 
 
 @pytest.mark.parametrize("method, path", [
     ("post", "/v1/recall"), ("post", "/v1/knowledge/search"), ("post", f"/v1/fans/{USER}/forget"),
-    ("delete", f"/v1/fans/{USER}"), ("get", f"/v1/fans/{USER}/export"),
+    ("get", f"/v1/fans/{USER}/export"),
 ])
 def test_later_phase_endpoints(client, auth, method, path):
     assert getattr(client, method)(path).status_code == 401

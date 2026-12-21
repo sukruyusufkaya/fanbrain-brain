@@ -6,8 +6,11 @@ info:
     Yalnız Backend çağırır (servisler arası; istemci ve model çağıramaz). Her istek `x-service-token`
     taşır. `userId` ve `teamRef` Backend oturumundan gelir. Beyin model çağırmaz: sorgu vektörünü Backend
     AiGateway ile üretip gönderir. Skorlar ham cosine'dir.
-    Faz 0'da çalışan uçlar: /v1/health ve /v1/events (doğrulama). Diğerleri Faz 1–5'te açılır;
-    açılmamış uç 501 döner.
+    Faz 1'de çalışan uçlar: /v1/health, /v1/events (fan, consent, team, player, match, match_event,
+    fan_event türleri; diğer türler 422 unsupported_event) ve DELETE /v1/fans/{userId}. Diğerleri
+    Faz 2–5'te açılır; açılmamış uç 501 döner. Hata kodları: invalid_event, embedding_mismatch,
+    fan_not_found, match_not_found (Backend sırayı bekleyip yeniden dener), ownership_conflict.
+    Silinmiş taraftarın ya da tombstone'lu nesnenin olayı hata değil, skipped sayılır.
 servers:
   - url: http://brain:8390
 security:

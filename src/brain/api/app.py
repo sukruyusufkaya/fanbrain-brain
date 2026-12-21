@@ -1,12 +1,13 @@
 """Beyin HTTP API'si (sözleşme `contracts/brain-api.yaml`).
 
-Faz 0: /v1/health ve /v1/events doğrulaması çalışır; olay işleyicileri ve okuma uçları sonraki fazlarda açılır,
-o zamana kadar 501 döner. Çalıştırma: `uvicorn brain.api.app:app --port 8390`.
+Faz 1: /v1/health, /v1/events (Faz 1 olay türleri, `sync.HANDLERS`) ve hesap silme çalışır; okuma uçları
+sonraki fazlarda açılır, o zamana kadar 501 döner. Henüz işlenmeyen olay türü 422 `unsupported_event` alır. Çalıştırma: `uvicorn brain.api.app:app --port 8390`.
 """
 
 from __future__ import annotations
 
 import hmac
+import re
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -15,13 +16,14 @@ from fastapi.responses import JSONResponse
 from neo4j import Driver
 from neo4j.exceptions import ServiceUnavailable
 
-from .. import invariants
-from ..config import MIN_TOKEN_LENGTH, Settings, load_settings
+from .. import invariants, sync
+from ..config import MIN_SALT_LENGTH, MIN_TOKEN_LENGTH, Settings, load_settings
 from ..db import detect, make_driver
 from ..migrate import schema_version
 from ..validation import InvalidEvent, validate_event
 
 MAX_EVENTS = 500
+_UUID = re.compile(r"^[0-9a-fA-F-]{36}$")
 
 
 class ApiError(Exception):
@@ -34,6 +36,8 @@ def create_app(settings: Settings | None = None, driver: Driver | None = None) -
     s = settings or load_settings()
     if len(s.service_token) < MIN_TOKEN_LENGTH:
         raise SystemExit(f"BRAIN_SERVICE_TOKEN en az {MIN_TOKEN_LENGTH} karakter olmalı")
+    if len(s.hash_salt) < MIN_SALT_LENGTH:
+        raise SystemExit(f"BRAIN_HASH_SALT en az {MIN_SALT_LENGTH} karakter olmalı")
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -87,13 +91,28 @@ def create_app(settings: Settings | None = None, driver: Driver | None = None) -
             raise ApiError(422, "invalid_request", "gövde {events: [...]} olmalı")
         if len(items) > MAX_EVENTS:
             raise ApiError(422, "invalid_request", f"en çok {MAX_EVENTS} olay")
+        result = sync.BatchResult()
         for index, event in enumerate(items):
             try:
                 validate_event(event, s)
-            except InvalidEvent as exc:
-                raise ApiError(422, exc.code, exc.detail, failedAt=index) from exc
-        # Faz 1: olay işleyicileri. O zamana kadar geçerli olaylar da uygulanmaz.
-        raise ApiError(501, "not_implemented", f"{len(items)} olay geçerli; işleyiciler Faz 1'de")
+                outcome = sync.apply_event(request.app.state.driver, s, event)
+            except (InvalidEvent, sync.SyncError) as exc:
+                # Öncekiler uygulanmış kalır; Backend bu sıradan yeniden dener.
+                raise ApiError(422, exc.code, exc.detail, failedAt=index,
+                               applied=result.applied, skipped=result.skipped) from exc
+            if outcome == sync.APPLIED:
+                result.applied += 1
+            else:
+                result.skipped += 1
+        return JSONResponse(content={"applied": result.applied, "skipped": result.skipped})
+
+    @app.delete("/v1/fans/{user_id}", dependencies=[Depends(require_token)])
+    def delete_fan(user_id: str, request: Request) -> JSONResponse:
+        if not _UUID.match(user_id):
+            raise ApiError(422, "invalid_request", "userId uuid olmalı")
+        with request.app.state.driver.session(database=s.neo4j_database) as sess:
+            removed = sess.execute_write(sync.delete_fan, user_id, s)
+        return JSONResponse(content={"removed": removed})
 
     def not_implemented(phase: str):
         def handler() -> None:
@@ -104,7 +123,6 @@ def create_app(settings: Settings | None = None, driver: Driver | None = None) -
         ("post", "/v1/recall", "Faz 3"),
         ("post", "/v1/knowledge/search", "Faz 5"),
         ("post", "/v1/fans/{user_id}/forget", "Faz 3"),
-        ("delete", "/v1/fans/{user_id}", "Faz 1"),
         ("get", "/v1/fans/{user_id}/export", "Faz 3"),
     ):
         getattr(app, method)(path, dependencies=[Depends(require_token)])(not_implemented(phase))

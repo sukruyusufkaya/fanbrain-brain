@@ -1,7 +1,7 @@
-"""Testler `.env`'deki yerel Neo4j'ye karşı koşar (`docker compose up -d neo4j`, `python -m brain.migrate`).
+"""Testler `.env`'deki yerel Neo4j'ye karşı koşar (`docker compose up -d neo4j`).
 
-Testlerin yazdığı her düğüm `isTest: true` taşır (tombstone'lar `event:test-` anahtarı) ve her testten sonra
-silinir; başka veriye dokunulmaz.
+Testlerin yazdığı veri ya `isTest: true` taşır ya da `test-` önekli takım/oyuncu kimlikleri kullanır; her testten
+sonra silinir. Test süresince yazılan tombstone'lar da silinir. Başka veriye dokunulmaz.
 """
 
 from __future__ import annotations
@@ -15,6 +15,16 @@ from brain.db import make_driver
 from brain.migrate import migrate
 
 from samples import DIM, MODEL
+
+CLEANUP = """
+MATCH (n) WHERE n.isTest = true
+   OR (n.teamRef IS NOT NULL AND n.teamRef STARTS WITH 'test-')
+   OR (n.playerRef IS NOT NULL AND n.playerRef STARTS WITH 'test-')
+   OR (n:Match AND any(t IN coalesce(n.teamRefs, []) WHERE t STARTS WITH 'test-'))
+   OR (n:Match AND (n.homeTeamRef STARTS WITH 'test-' OR n.awayTeamRef STARTS WITH 'test-'))
+OPTIONAL MATCH (e:MatchEvent) WHERE n:Match AND e.matchId = n.id
+DETACH DELETE e, n
+"""
 
 
 @pytest.fixture(scope="session")
@@ -33,10 +43,18 @@ def driver(settings):
     d.close()
 
 
+@pytest.fixture(autouse=True)
+def cleanup(driver, settings):
+    with driver.session(database=settings.neo4j_database) as s:
+        started = s.run("RETURN datetime() AS t").single()["t"]
+    yield
+    with driver.session(database=settings.neo4j_database) as s:
+        s.run(CLEANUP).consume()
+        s.run("MATCH (t:Tombstone) WHERE t.at >= $t OR t.key STARTS WITH 'event:test-' DELETE t",
+              t=started).consume()
+
+
 @pytest.fixture
 def session(driver, settings):
     with driver.session(database=settings.neo4j_database) as s:
         yield s
-        s.run("MATCH (n {isTest: true}) DETACH DELETE n").consume()
-        # Tombstone yalnız key ve at taşıyabilir (I7); test tombstone'ları anahtar önekiyle silinir.
-        s.run("MATCH (t:Tombstone) WHERE t.key STARTS WITH 'event:test-' DELETE t").consume()
