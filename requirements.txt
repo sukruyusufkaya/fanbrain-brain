@@ -1,0 +1,5 @@
+neo4j==6.4.1
+fastapi==0.168.4
+uvicorn==0.58.0
+jsonschema==4.26.0
+rfc3339-validator==0.1.4

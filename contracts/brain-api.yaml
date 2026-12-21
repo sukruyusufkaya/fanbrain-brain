@@ -1,0 +1,176 @@
+openapi: 3.1.0
+info:
+  title: FanBrain Beyin API
+  version: 0.1.0
+  description: >
+    Yalnız Backend çağırır (servisler arası; istemci ve model çağıramaz). Her istek `x-service-token`
+    taşır. `userId` ve `teamRef` Backend oturumundan gelir. Beyin model çağırmaz: sorgu vektörünü Backend
+    AiGateway ile üretip gönderir. Skorlar ham cosine'dir.
+    Faz 0'da çalışan uçlar: /v1/health ve /v1/events (doğrulama). Diğerleri Faz 1–5'te açılır;
+    açılmamış uç 501 döner.
+servers:
+  - url: http://brain:8390
+security:
+  - serviceToken: []
+components:
+  securitySchemes:
+    serviceToken: { type: apiKey, in: header, name: x-service-token }
+  schemas:
+    Embedding:
+      type: object
+      required: [model, vector]
+      properties:
+        model: { type: string }
+        vector: { type: array, items: { type: number } }
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error: { type: string, description: "makine okunur kod, ör. invalid_event, embedding_mismatch, not_implemented" }
+        detail: { type: string }
+        failedAt: { type: integer, description: "toplu olayda ilk başarısız olayın sırası" }
+    RecallQuery:
+      type: object
+      required: [userId, teamRef]
+      properties:
+        userId: { type: string, format: uuid }
+        teamRef: { type: string }
+        query: { type: string, description: "iz ve hata ayıklama için; arama vektörle yapılır" }
+        queryEmbedding: { $ref: "#/components/schemas/Embedding" }
+        matchId: { type: string, format: uuid }
+        playerRefs: { type: array, items: { type: string } }
+        kinds: { type: array, items: { enum: [event, fact, match_memory] } }
+        k: { type: integer, default: 6, minimum: 1, maximum: 50 }
+        candidates: { type: integer, default: 20, description: "Backend yeniden sıralayacaksa döndürülecek aday sayısı" }
+    RecallItem:
+      type: object
+      required: [ownerType, ownerId, text, when, score]
+      properties:
+        ownerType: { enum: [event, fact, match_memory] }
+        ownerId: { type: string }
+        text: { type: string }
+        when: { type: string, format: date-time }
+        matchId: { type: [string, "null"] }
+        score: { type: number }
+        signals:
+          type: object
+          properties:
+            cosine: { type: [number, "null"] }
+            recency: { type: number }
+            entity: { type: number }
+    KnowledgeQuery:
+      type: object
+      required: [teamRef, queryEmbedding]
+      properties:
+        teamRef: { type: string }
+        locale: { type: string }
+        queryEmbedding: { $ref: "#/components/schemas/Embedding" }
+        k: { type: integer, default: 6, maximum: 30 }
+    KnowledgeItem:
+      type: object
+      required: [chunkId, documentId, text, score]
+      properties:
+        chunkId: { type: string }
+        documentId: { type: string }
+        text: { type: string }
+        title: { type: [string, "null"] }
+        sourceUrl: { type: [string, "null"] }
+        locale: { type: string }
+        score: { type: number }
+paths:
+  /v1/health:
+    get:
+      security: []
+      parameters:
+        - { name: deep, in: query, schema: { type: boolean }, description: "true ise değişmez denetimi de koşar (kimlik doğrulama ister)" }
+      responses:
+        "200":
+          description: sağlıklı
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { enum: [ok, degraded] }
+                  neo4j: { type: object, properties: { version: { type: string }, edition: { type: string } } }
+                  schemaVersion: { type: integer }
+                  embedding: { type: object, properties: { model: { type: string }, dim: { type: integer } } }
+                  violations: { type: object, additionalProperties: { type: integer } }
+        "503": { description: Neo4j erişilemiyor }
+  /v1/events:
+    post:
+      summary: Sıralı senkron olayları uygular (contracts/sync-events.schema.json)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [events]
+              properties:
+                events: { type: array, maxItems: 500, items: { $ref: "sync-events.schema.json" } }
+      responses:
+        "200":
+          description: hepsi uygulandı ya da yok sayıldı
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  applied: { type: integer }
+                  skipped: { type: integer, description: "tekrar, eski sürüm ya da tombstone" }
+        "422":
+          description: ilk geçersiz ya da uygulanamayan olayda durur; öncekiler uygulanmış kalır
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+  /v1/recall:
+    post:
+      summary: Belgedeki recall(); sert filtre userId + izin, hibrit skor (Faz 3)
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/RecallQuery" } } } }
+      responses:
+        "200":
+          description: sıralı adaylar
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/RecallItem" } }
+        "422": { description: embedding_mismatch, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+  /v1/knowledge/search:
+    post:
+      summary: Belgedeki KnowledgeService.search() (Faz 5)
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/KnowledgeQuery" } } } }
+      responses:
+        "200":
+          description: kaynaklı parçalar
+          content:
+            application/json:
+              schema: { type: object, properties: { items: { type: array, items: { $ref: "#/components/schemas/KnowledgeItem" } } } }
+  /v1/fans/{userId}/forget:
+    post:
+      summary: Belgedeki forget(userId, ownerType, ownerId); düğüm, vektör, ilişki ve profil izi silinir, tombstone yazılır (Faz 3)
+      parameters: [{ name: userId, in: path, required: true, schema: { type: string, format: uuid } }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ownerType, ownerId]
+              properties:
+                ownerType: { enum: [event, fact, match_memory] }
+                ownerId: { type: string }
+      responses:
+        "200": { description: silindi ya da zaten yoktu, content: { application/json: { schema: { type: object, properties: { removed: { type: integer } } } } } }
+  /v1/fans/{userId}:
+    delete:
+      summary: Hesap silme (DELETE /me); bütün kişisel düğümler ve Fan düğümü (Faz 1)
+      parameters: [{ name: userId, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        "200": { description: silindi, content: { application/json: { schema: { type: object, properties: { removed: { type: integer } } } } } }
+  /v1/fans/{userId}/export:
+    get:
+      summary: Taraftarın beyindeki bütün kişisel düğümleri (KVKK erişim hakkı; Faz 3)
+      parameters: [{ name: userId, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        "200": { description: dışa aktarım, content: { application/json: { schema: { type: object } } } }

@@ -1,0 +1,283 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fanbrain.app/contracts/brain/sync-events/0.1",
+  "title": "FanBrain Backend → Beyin senkron olayı",
+  "description": "Backend'in brain_outbox tablosundan sırayla yolladığı olay. Postgres asıl kayıttır; beyin bu olaylardan türetilmiş grafı kurar. Kişisel metin yalnız payload'da, rıza denetiminden geçtikten sonra bulunur.",
+  "type": "object",
+  "required": ["eventId", "type", "occurredAt", "version", "payload"],
+  "additionalProperties": false,
+  "properties": {
+    "eventId": { "$ref": "#/$defs/uuid", "description": "Outbox satırının kimliği; tekrar gelirse yok sayılır." },
+    "type": { "enum": [
+      "fan.upserted", "fan.deleted", "consent.changed",
+      "team.upserted", "player.upserted", "match.upserted", "match_event.upserted",
+      "fan_event.upserted", "fan_event.enriched", "fan_event.deleted",
+      "fan_fact.upserted", "fan_fact.deleted",
+      "match_memory.upserted", "match_memory.deleted",
+      "fan_profile.upserted",
+      "kb_document.upserted", "kb_document.deleted"
+    ] },
+    "occurredAt": { "type": "string", "format": "date-time" },
+    "version": { "type": "integer", "minimum": 0, "description": "Varlık sürümü (ör. updated_at epoch ms). Grafta daha yeni sürüm varsa olay yok sayılır." },
+    "payload": { "type": "object" }
+  },
+  "allOf": [
+    { "if": { "properties": { "type": { "const": "fan.upserted" } } }, "then": { "properties": { "payload": { "$ref": "#/$defs/fan" } } } },
+    { "if": { "properties": { "type": { "const": "fan.deleted" } } }, "then": { "properties": { "payload": { "$ref": "#/$defs/userRef" } } } },
+    { "if": { "properties": { "type": { "const": "consent.changed" } } }, "then": { "properties": { "payload": { "$ref": "#/$defs/consent" } } } },
+    { "if": { "properties": { "type": { "const": "team.upserted" } } }, "then": { "properties": { "payload": { "$ref": "#/$defs/team" } } } },
+    { "if": { "properties": { "type": { "const": "player.upserted" } } }, "then": { "properties": { "payload": { "$ref": "#/$defs/player" } } } },
+    { "if": { "properties": { "type": { "const": "match.upserted" } } }, "then": { "properties": { "payload": { "$ref": "#/$defs/match" } } } },
+    { "if": { "properties": { "type": { "const": "match_event.upserted" } } }, "then": { "properties": { "payload": { "$ref": "#/$defs/matchEvent" } } } },
+    { "if": { "properties": { "type": { "const": "fan_event.upserted" } } }, "then": { "properties": { "payload": { "$ref": "#/$defs/fanEvent" } } } },
+    { "if": { "properties": { "type": { "const": "fan_event.enriched" } } }, "then": { "properties": { "payload": { "$ref": "#/$defs/enrichment" } } } },
+    { "if": { "properties": { "type": { "enum": ["fan_event.deleted", "fan_fact.deleted", "match_memory.deleted"] } } }, "then": { "properties": { "payload": { "$ref": "#/$defs/ownedRef" } } } },
+    { "if": { "properties": { "type": { "const": "fan_fact.upserted" } } }, "then": { "properties": { "payload": { "$ref": "#/$defs/fanFact" } } } },
+    { "if": { "properties": { "type": { "const": "match_memory.upserted" } } }, "then": { "properties": { "payload": { "$ref": "#/$defs/matchMemory" } } } },
+    { "if": { "properties": { "type": { "const": "fan_profile.upserted" } } }, "then": { "properties": { "payload": { "$ref": "#/$defs/fanProfile" } } } },
+    { "if": { "properties": { "type": { "const": "kb_document.upserted" } } }, "then": { "properties": { "payload": { "$ref": "#/$defs/kbDocument" } } } },
+    { "if": { "properties": { "type": { "const": "kb_document.deleted" } } }, "then": { "properties": { "payload": { "$ref": "#/$defs/idRef" } } } }
+  ],
+  "$defs": {
+    "uuid": { "type": "string", "pattern": "^[0-9a-fA-F-]{36}$" },
+    "teamRef": { "type": "string", "minLength": 1, "maxLength": 64 },
+    "ts": { "type": "string", "format": "date-time" },
+    "embedding": {
+      "type": "object",
+      "required": ["model", "vector"],
+      "additionalProperties": false,
+      "properties": {
+        "model": { "type": "string", "minLength": 1 },
+        "vector": { "type": "array", "items": { "type": "number" }, "minItems": 8, "maxItems": 4096 }
+      }
+    },
+    "entity": {
+      "type": "object",
+      "required": ["type", "id"],
+      "additionalProperties": false,
+      "properties": { "type": { "enum": ["player", "team", "match"] }, "id": { "type": "string", "minLength": 1 } }
+    },
+    "userRef": {
+      "type": "object", "required": ["userId"], "additionalProperties": false,
+      "properties": { "userId": { "$ref": "#/$defs/uuid" } }
+    },
+    "idRef": {
+      "type": "object", "required": ["id"], "additionalProperties": false,
+      "properties": { "id": { "$ref": "#/$defs/uuid" } }
+    },
+    "ownedRef": {
+      "type": "object", "required": ["id", "userId"], "additionalProperties": false,
+      "properties": { "id": { "type": "string", "minLength": 1 }, "userId": { "$ref": "#/$defs/uuid" } }
+    },
+    "fan": {
+      "type": "object",
+      "required": ["userId", "teamRef", "memoryAi", "chatMemory"],
+      "additionalProperties": false,
+      "description": "Kimlik bilgisi (telefon, ad, handle) gönderilmez.",
+      "properties": {
+        "userId": { "$ref": "#/$defs/uuid" },
+        "teamRef": { "$ref": "#/$defs/teamRef" },
+        "locale": { "type": ["string", "null"], "maxLength": 8 },
+        "memoryAi": { "type": "boolean" },
+        "chatMemory": { "type": "boolean" }
+      }
+    },
+    "consent": {
+      "type": "object",
+      "required": ["userId", "memoryAi", "chatMemory"],
+      "additionalProperties": false,
+      "properties": {
+        "userId": { "$ref": "#/$defs/uuid" },
+        "memoryAi": { "type": "boolean" },
+        "chatMemory": { "type": "boolean" }
+      }
+    },
+    "team": {
+      "type": "object", "required": ["teamRef"], "additionalProperties": false,
+      "properties": {
+        "teamRef": { "$ref": "#/$defs/teamRef" },
+        "shortName": { "type": ["string", "null"] },
+        "countryCode": { "type": ["string", "null"] }
+      }
+    },
+    "player": {
+      "type": "object", "required": ["playerRef"], "additionalProperties": false,
+      "properties": {
+        "playerRef": { "type": "string", "minLength": 1 },
+        "name": { "type": ["string", "null"] },
+        "teamRef": { "oneOf": [{ "$ref": "#/$defs/teamRef" }, { "type": "null" }] }
+      }
+    },
+    "match": {
+      "type": "object",
+      "required": ["matchId", "kickoffAt", "status", "teamRefs"],
+      "additionalProperties": false,
+      "properties": {
+        "matchId": { "$ref": "#/$defs/uuid" },
+        "kickoffAt": { "$ref": "#/$defs/ts" },
+        "status": { "enum": ["SCHEDULED", "LIVE", "HALF_TIME", "FINISHED", "POSTPONED"] },
+        "homeTeamRef": { "type": ["string", "null"] },
+        "awayTeamRef": { "type": ["string", "null"] },
+        "teamRefs": { "type": "array", "items": { "$ref": "#/$defs/teamRef" } },
+        "homeScore": { "type": ["integer", "null"] },
+        "awayScore": { "type": ["integer", "null"] },
+        "finishedAt": { "oneOf": [{ "$ref": "#/$defs/ts" }, { "type": "null" }] }
+      }
+    },
+    "matchEvent": {
+      "type": "object",
+      "required": ["id", "matchId", "minute", "kind"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "#/$defs/uuid" },
+        "matchId": { "$ref": "#/$defs/uuid" },
+        "minute": { "type": "integer", "minimum": 0 },
+        "extraMinute": { "type": ["integer", "null"] },
+        "kind": { "type": "string", "minLength": 1 },
+        "side": { "type": ["string", "null"] },
+        "teamRef": { "type": ["string", "null"] },
+        "playerRef": { "type": ["string", "null"] },
+        "assistRef": { "type": ["string", "null"] }
+      }
+    },
+    "fanEvent": {
+      "type": "object",
+      "required": ["id", "userId", "teamRef", "kind", "refTable", "refId", "visibility", "createdAt"],
+      "additionalProperties": false,
+      "description": "fan_events satırı: kaynak satıra işaretçi. Metin yok; metin zenginleştirmeyle gelir.",
+      "properties": {
+        "id": { "$ref": "#/$defs/uuid" },
+        "userId": { "$ref": "#/$defs/uuid" },
+        "teamRef": { "$ref": "#/$defs/teamRef" },
+        "kind": { "enum": ["post", "roar", "reaction", "prediction", "vote", "attendance", "watch", "chat", "feedback"] },
+        "refTable": { "type": "string", "pattern": "^[a-z_]+$" },
+        "refId": { "type": "string", "minLength": 1 },
+        "matchId": { "oneOf": [{ "$ref": "#/$defs/uuid" }, { "type": "null" }] },
+        "matchEventId": { "oneOf": [{ "$ref": "#/$defs/uuid" }, { "type": "null" }] },
+        "minute": { "type": ["integer", "null"] },
+        "visibility": { "enum": ["private", "public"] },
+        "createdAt": { "$ref": "#/$defs/ts" },
+        "attrs": {
+          "type": "object",
+          "description": "Yapısal, kişisel metin içermeyen alanlar (ör. tahmin skoru, emoji, izleme yeri, anket şıkkı).",
+          "additionalProperties": { "type": ["string", "number", "integer", "boolean", "null"] }
+        }
+      }
+    },
+    "enrichment": {
+      "type": "object",
+      "required": ["eventId", "userId", "model", "version"],
+      "additionalProperties": false,
+      "description": "event_enrichments satırı. Yalnız memoryAi rızası varken gönderilir; sensitive=true ise metin alanları boş gelir.",
+      "properties": {
+        "eventId": { "$ref": "#/$defs/uuid" },
+        "userId": { "$ref": "#/$defs/uuid" },
+        "text": { "type": ["string", "null"], "maxLength": 8000 },
+        "lang": { "type": ["string", "null"], "maxLength": 8 },
+        "emotion": {
+          "type": ["object", "null"],
+          "required": ["label", "intensity"],
+          "additionalProperties": false,
+          "properties": { "label": { "type": "string" }, "intensity": { "type": "number", "minimum": 0, "maximum": 1 } }
+        },
+        "entities": { "type": "array", "items": { "$ref": "#/$defs/entity" } },
+        "caption": { "type": ["string", "null"], "maxLength": 2000 },
+        "safety": { "type": ["string", "null"] },
+        "sensitive": { "type": "boolean", "default": false },
+        "model": { "type": "string" },
+        "version": { "type": "string" },
+        "embedding": { "$ref": "#/$defs/embedding" }
+      }
+    },
+    "fanFact": {
+      "type": "object",
+      "required": ["id", "userId", "teamRef", "text", "kind", "source"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "#/$defs/uuid" },
+        "userId": { "$ref": "#/$defs/uuid" },
+        "teamRef": { "$ref": "#/$defs/teamRef" },
+        "text": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "kind": { "enum": ["favourite", "ritual", "story", "preference"] },
+        "source": { "enum": ["said", "confirmed"] },
+        "entities": { "type": "array", "items": { "$ref": "#/$defs/entity" } },
+        "lastUsedAt": { "oneOf": [{ "$ref": "#/$defs/ts" }, { "type": "null" }] },
+        "expiresAt": { "oneOf": [{ "$ref": "#/$defs/ts" }, { "type": "null" }] },
+        "embedding": { "$ref": "#/$defs/embedding" }
+      }
+    },
+    "matchMemory": {
+      "type": "object",
+      "required": ["userId", "matchId", "teamRef", "summary", "builtAt"],
+      "additionalProperties": false,
+      "properties": {
+        "userId": { "$ref": "#/$defs/uuid" },
+        "matchId": { "$ref": "#/$defs/uuid" },
+        "teamRef": { "$ref": "#/$defs/teamRef" },
+        "summary": { "type": "string", "maxLength": 4000 },
+        "emotionCurve": {
+          "type": "array",
+          "items": {
+            "type": "object", "required": ["minute", "label", "intensity"], "additionalProperties": false,
+            "properties": { "minute": { "type": "integer" }, "label": { "type": "string" }, "intensity": { "type": "number", "minimum": 0, "maximum": 1 } }
+          }
+        },
+        "highlights": { "type": "array", "items": { "$ref": "#/$defs/uuid" } },
+        "watchedAt": { "enum": ["HOME", "STADIUM", "AWAY", null] },
+        "predictionHit": { "type": ["boolean", "null"] },
+        "builtAt": { "$ref": "#/$defs/ts" },
+        "embedding": { "$ref": "#/$defs/embedding" }
+      }
+    },
+    "fanProfile": {
+      "type": "object",
+      "required": ["userId", "teamRef", "traits", "rebuiltAt"],
+      "additionalProperties": false,
+      "properties": {
+        "userId": { "$ref": "#/$defs/uuid" },
+        "teamRef": { "$ref": "#/$defs/teamRef" },
+        "traits": { "type": "object" },
+        "evidence": { "type": "object" },
+        "favourites": {
+          "type": "array",
+          "items": {
+            "type": "object", "required": ["playerRef", "score"], "additionalProperties": false,
+            "properties": {
+              "playerRef": { "type": "string" }, "score": { "type": "number" },
+              "evidence": { "type": "integer" }, "lastAt": { "oneOf": [{ "$ref": "#/$defs/ts" }, { "type": "null" }] }
+            }
+          }
+        },
+        "rebuiltAt": { "$ref": "#/$defs/ts" }
+      }
+    },
+    "kbDocument": {
+      "type": "object",
+      "required": ["id", "teamRef", "locale", "kind", "approvedBy", "validFrom", "chunks"],
+      "additionalProperties": false,
+      "description": "Yalnız operatör onaylı içerik gönderilir.",
+      "properties": {
+        "id": { "$ref": "#/$defs/uuid" },
+        "teamRef": { "$ref": "#/$defs/teamRef" },
+        "locale": { "type": "string", "maxLength": 8 },
+        "kind": { "enum": ["legend", "night", "wiki", "stadium_rules", "faq", "other"] },
+        "title": { "type": ["string", "null"] },
+        "sourceUrl": { "type": ["string", "null"] },
+        "approvedBy": { "type": "string", "minLength": 1 },
+        "validFrom": { "$ref": "#/$defs/ts" },
+        "entities": { "type": "array", "items": { "$ref": "#/$defs/entity" } },
+        "chunks": {
+          "type": "array", "minItems": 1,
+          "items": {
+            "type": "object", "required": ["id", "ord", "text"], "additionalProperties": false,
+            "properties": {
+              "id": { "$ref": "#/$defs/uuid" }, "ord": { "type": "integer", "minimum": 0 },
+              "text": { "type": "string", "minLength": 1, "maxLength": 4000 },
+              "embedding": { "$ref": "#/$defs/embedding" }
+            }
+          }
+        }
+      }
+    }
+  }
+}
