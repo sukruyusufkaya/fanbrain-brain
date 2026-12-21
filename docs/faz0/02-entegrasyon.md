@@ -113,3 +113,42 @@ güvenlidir (`fan_events` için `(ref_table, ref_id)` tekil).
 3. Beyinde aynı olay iki kez uygulanınca graf değişmez; eski sürüm yok sayılır.
 4. Hesap silme ve kayıt silme beyinde iz bırakmaz (değişmez denetimi + test).
 5. Geri doldurma yerel Postgres kopyasında iki kez çalışır, ikinci çalıştırma 0 yeni satır üretir.
+
+## 10. Faz 2: Perception (`event_enrichments`)
+
+PDF'in 2. panosu. Kayıt önce saklanır, sonra anlaşılır: anlama başarısız olursa gönderi ve kükreme etkilenmez.
+
+**Akış.** `FanEventWriter` bir `post` ya da `roar` olayını yazınca, taraftar `memory_ai = true` ise ve
+`BRAIN_MODE` kapalı değilse `perceive-event` işini kuyruğa koyar. Anahtar
+`perceive-event:<olay>:<sürüm>`; sürüm gönderinin son düzenlemesi (`posts.updated_at`) ya da kükremenin
+oluşturulma anı. Düzenlenen gönderi yeniden okunur, aynı satır ikinci kez okunmaz.
+`src/ai/perception/perception.service.ts` işi işler:
+
+| Girdi | Kaynak | Model çağrısı |
+|---|---|---|
+| Metin | `posts.text` (yalnız bağlantı adresi olan gönderide boş), `roars.transcript` | — |
+| Açıklama | var olan `memory_tags.summary`, yoksa `posts.link.summary` | — |
+| Fotoğraf | açıklama yoksa `MediaService.displayUrl` | `perception_vision` (vision tier) |
+| Dil, duygu, varlıklar, güvenlik, hassaslık | yukarıdakiler + maçın iki takımı, taraftarın kulübü ve kadroları | `perception` (small tier, JSON) |
+
+- Çeviri yapılmaz; yalnız dil saptanır. Duygu sabit bir listeden tek etikettir (`perception.prompt.ts`).
+- Model yalnız kendisine verilen oyuncu ve kulüp kimliklerini seçebilir; listede olmayan kimlik atılır.
+- `sensitive = true` (sağlık, din, siyaset, cinsel yönelim, mali durum): metin, açıklama ve duygu yazılmaz;
+  beyin de tutmaz (`I12_sensitive_has_no_text`).
+- Satır `event_enrichments`'a (birincil anahtar `event_id`, olayla birlikte silinir) ve `fan_event.enriched`
+  olayı giden kutusuna aynı işlemde yazılır. Rıza bu işlemde yeniden okunur.
+- `model` (yapılandırmadaki model) ve `version` (`perception-v1`) satırda durur; istem değişince sürüm artar.
+
+**Rıza.** `memory_ai` kapanınca bekleyen okuma işleri silinir (çalışan iş yazmadan önce durur) ve kullanıcının
+zenginleştirmeleri silinir; beyin `consent.changed` ile kendi kopyasını temizler. Açılınca son 500 gönderi ve
+kükreme yeniden okunur.
+
+**Beyin.** `fan_event.enriched` yalnız `Fan.memoryAi = true` iken uygulanır; olay yoksa ya da silinmişse
+atlanır. Kendi sürüm alanı vardır (`enrichSyncVersion`), olayın yapısal sürümünden ayrıdır. Varlıklar var olan
+`Player`, `Team`, `Match` düğümlerine `MENTIONS` bağı olur; her yeni zenginleştirme eski bağları siler.
+
+**Faz 2 kabul ölçütleri.**
+1. Rızasız taraftarın olayı için iş kuyruğa girmez, satır ve beyin alanı oluşmaz.
+2. Hassas işaretli olayda metin, açıklama ve duygu hiçbir katmanda yoktur.
+3. Rıza kapanınca Postgres'te ve beyinde zenginleştirme kalmaz; yeniden açılınca yeniden üretilir.
+4. Model kapalı ya da hatalıyken kayıt yazılır; iş üç denemeden sonra bırakılır.

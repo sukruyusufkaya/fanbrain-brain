@@ -33,7 +33,8 @@ REQUIRED: dict[str, tuple[str, ...]] = {
 # Kişisel düğümün sahip ilişkisi (I1).
 OWNER_RELS = ("DID", "HAS_FACT", "REMEMBERS", "HAS_PROFILE")
 # memoryAi kapalıyken bulunamayacak zenginleştirme alanları (I3).
-ENRICHMENT_PROPS = ("text", "lang", "emotionLabel", "emotionIntensity", "caption", "enrichModel")
+ENRICHMENT_PROPS = ("text", "lang", "emotionLabel", "emotionIntensity", "caption", "safety", "sensitive",
+                    "enrichModel", "enrichVersion")
 FAN_EVENT_KINDS = ("post", "roar", "reaction", "prediction", "vote", "attendance", "watch", "chat", "feedback")
 
 _owner = "[" + ", ".join(f"'{r}'" for r in OWNER_RELS) + "]"
@@ -93,6 +94,11 @@ CHECKS: dict[str, str] = {
         RETURN count(n) AS c""",
     "I11_fan_event_kind": f"""
         MATCH (n:FanEvent) WHERE NOT n.kind IN {_kinds} OR NOT n.visibility IN ['private', 'public']
+        RETURN count(n) AS c""",
+    # Hassas işaretli olayda metin, açıklama ve duygu tutulmaz (sağlık, din, siyaset, cinsel yönelim, mali durum).
+    "I12_sensitive_has_no_text": """
+        MATCH (n:FanEvent {sensitive: true})
+        WHERE n.text IS NOT NULL OR n.caption IS NOT NULL OR n.emotionLabel IS NOT NULL
         RETURN count(n) AS c""",
 }
 

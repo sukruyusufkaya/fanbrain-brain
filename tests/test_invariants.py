@@ -62,6 +62,7 @@ MUTATIONS = {
     "I9_kb_approved": "MATCH (d:KbDocument {id: 'test-doc'}) REMOVE d.approvedBy",
     "I10_fact_source": "MATCH (n:FanFact {id: 'test-fact'}) SET n.source = 'inferred'",
     "I11_fan_event_kind": "MATCH (n:FanEvent {id: 'test-event'}) SET n.kind = 'dm'",
+    "I12_sensitive_has_no_text": "MATCH (n:FanEvent {id: 'test-event'}) SET n.sensitive = true, n.text = 'x'",
     "R_Fan": "MATCH (f:Fan {id: 'test-fan-a'}) REMOVE f.memoryAi",
     "R_MatchEvent": "MATCH (n:MatchEvent {id: 'test-me'}) REMOVE n.minute",
 }

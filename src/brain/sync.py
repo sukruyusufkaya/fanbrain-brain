@@ -20,8 +20,13 @@ from .config import Settings
 APPLIED, SKIPPED = "applied", "skipped"
 
 # Zenginleştirme alanları (I3). FanFact.text taraftarın kendi sözü olduğu için rıza kapanınca silinmez.
-_EVENT_ENRICHMENT = ("text", "lang", "emotionLabel", "emotionIntensity", "caption", "safety",
-                     "enrichModel", "enrichVersion")
+_EVENT_ENRICHMENT = ("text", "lang", "emotionLabel", "emotionIntensity", "caption", "safety", "sensitive",
+                     "enrichModel", "enrichVersion", "enrichSyncVersion")
+_ENTITY_MATCH = {
+    "player": "MATCH (n:Player {playerRef: ref})",
+    "team": "MATCH (n:Team {teamRef: ref})",
+    "match": "MATCH (n:Match {id: ref})",
+}
 
 
 class SyncError(Exception):
@@ -212,6 +217,41 @@ def _fan_event_deleted(tx: ManagedTransaction, p: dict, v: int, s: Settings) -> 
     return APPLIED
 
 
+def _fan_event_enriched(tx: ManagedTransaction, p: dict, v: int, s: Settings) -> str:
+    """Perception'ın bir olaydan anladığı (Faz 2). Yalnız memoryAi rızasıyla tutulur (I3)."""
+    if _tombstoned(tx, f"event:{p['eventId']}", fan_tombstone_key(p["userId"], s)):
+        return SKIPPED
+    fan = _fan_exists(tx, p["userId"])
+    if fan is None or fan["memoryAi"] is not True:
+        return SKIPPED  # rıza yok ya da geri alındı: zenginleştirme tutulmaz
+    owner = tx.run("MATCH (e:FanEvent {id: $id}) RETURN e.userId AS u", id=p["eventId"]).single()
+    if owner is None:
+        return SKIPPED  # olay henüz ya da artık yok; Backend'in süpürmesi ikisini yeniden yollar
+    if owner["u"] != p["userId"]:
+        raise SyncError("ownership_conflict", f"olay {p['eventId']} başka bir taraftara ait")
+    sensitive = bool(p.get("sensitive"))
+    emotion = p.get("emotion") or {}
+    row = tx.run("""
+        MATCH (e:FanEvent {id: $id}) WHERE coalesce(e.enrichSyncVersion, -1) < $v
+        SET e.text = $text, e.lang = $lang, e.emotionLabel = $label, e.emotionIntensity = $intensity,
+            e.caption = $caption, e.safety = $safety, e.sensitive = $sensitive, e.enrichModel = $model,
+            e.enrichVersion = $version, e.enrichSyncVersion = $v
+        WITH e CALL (e) { MATCH (e)-[r:MENTIONS]->() DELETE r }
+        RETURN count(e) AS c""",
+        id=p["eventId"], v=v, lang=p.get("lang"), safety=p.get("safety"), sensitive=sensitive,
+        text=None if sensitive else p.get("text"), caption=None if sensitive else p.get("caption"),
+        label=None if sensitive else emotion.get("label"), intensity=None if sensitive else emotion.get("intensity"),
+        model=p["model"], version=p["version"]).single()
+    if not row["c"]:
+        return SKIPPED  # aynı ya da daha yeni zenginleştirme zaten var
+    for kind, match in _ENTITY_MATCH.items():
+        refs = sorted({e["id"] for e in p.get("entities") or [] if e["type"] == kind})
+        if refs:  # bilinmeyen varlık sessizce atlanır: düğüm yoksa bağ da yok
+            tx.run(f"MATCH (e:FanEvent {{id: $id}}) UNWIND $refs AS ref {match} MERGE (e)-[:MENTIONS]->(n)",
+                   id=p["eventId"], refs=refs).consume()
+    return APPLIED
+
+
 HANDLERS: dict[str, Callable[[ManagedTransaction, dict, int, Settings], str]] = {
     "fan.upserted": _fan,
     "fan.deleted": _fan_deleted,
@@ -222,6 +262,7 @@ HANDLERS: dict[str, Callable[[ManagedTransaction, dict, int, Settings], str]] = 
     "match_event.upserted": _match_event,
     "fan_event.upserted": _fan_event,
     "fan_event.deleted": _fan_event_deleted,
+    "fan_event.enriched": _fan_event_enriched,
 }
 
 

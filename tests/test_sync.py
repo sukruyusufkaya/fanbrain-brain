@@ -198,3 +198,83 @@ def test_later_phase_types_are_refused(world):
         world.apply("fan_fact.upserted", {"id": uid(), "userId": world.user, "teamRef": TEAM, "text": "x",
                                           "kind": "ritual", "source": "said"})
     assert info.value.code == "unsupported_event"
+
+
+# --- Faz 2: Perception ----------------------------------------------------------------------------------
+
+def enrichment(world, event_id: str, **over) -> dict:
+    return {"eventId": event_id, "userId": world.user, "text": "Golü gördün mü!", "lang": "tr",
+            "emotion": {"label": "joy", "intensity": 0.9},
+            "entities": [{"type": "player", "id": PLAYER}, {"type": "match", "id": world.match},
+                         {"type": "player", "id": "test-unknown-player"}],
+            "caption": None, "safety": "ok", "sensitive": False, "model": "small-model",
+            "version": "perception-v1", **over}
+
+
+def test_enrichment_sets_meaning_and_mentions(world, session, settings):
+    world.match_world()
+    world.fan()
+    event_id, _ = world.event()
+    assert world.apply("fan_event.enriched", enrichment(world, event_id)) == sync.APPLIED
+    row = one(session, """MATCH (e:FanEvent {id: $e}) RETURN e.text AS t, e.lang AS l, e.emotionLabel AS el,
+                          e.emotionIntensity AS ei, e.enrichVersion AS v,
+                          [(e)-[:MENTIONS]->(n) | coalesce(n.playerRef, n.id)] AS m""", e=event_id)
+    assert (row["t"], row["l"], row["el"], row["ei"], row["v"]) == ("Golü gördün mü!", "tr", "joy", 0.9,
+                                                                    "perception-v1")
+    assert sorted(row["m"]) == sorted([PLAYER, world.match])  # bilinmeyen oyuncu bağ kurmaz
+    clean(session, settings)
+
+
+def test_enrichment_replaces_the_previous_one_and_ignores_stale(world, session, settings):
+    world.match_world()
+    world.fan()
+    event_id, _ = world.event()
+    world.apply("fan_event.enriched", enrichment(world, event_id), version=5)
+    assert world.apply("fan_event.enriched", enrichment(world, event_id, text="eski"), version=4) == sync.SKIPPED
+    world.apply("fan_event.enriched", enrichment(world, event_id, text="Yeni", entities=[]), version=6)
+    row = one(session, "MATCH (e:FanEvent {id: $e}) RETURN e.text AS t, COUNT { (e)-[:MENTIONS]->() } AS m",
+              e=event_id)
+    assert (row["t"], row["m"]) == ("Yeni", 0)
+    clean(session, settings)
+
+
+def test_enrichment_needs_memory_consent(world, session, settings):
+    world.match_world()
+    world.fan(memoryAi=False)
+    event_id, _ = world.event()
+    assert world.apply("fan_event.enriched", enrichment(world, event_id)) == sync.SKIPPED
+    assert one(session, "MATCH (e:FanEvent {id: $e}) RETURN e.text AS t", e=event_id)["t"] is None
+    clean(session, settings)
+
+
+def test_sensitive_enrichment_keeps_no_text(world, session, settings):
+    world.match_world()
+    world.fan()
+    event_id, _ = world.event()
+    world.apply("fan_event.enriched", enrichment(world, event_id, sensitive=True, caption="x"))
+    row = one(session, "MATCH (e:FanEvent {id: $e}) RETURN e.text AS t, e.caption AS c, e.emotionLabel AS el, "
+                       "e.sensitive AS s", e=event_id)
+    assert (row["t"], row["c"], row["el"], row["s"]) == (None, None, None, True)
+    clean(session, settings)
+
+
+def test_enrichment_of_a_missing_or_deleted_event_is_skipped(world, session, settings):
+    world.match_world()
+    world.fan()
+    assert world.apply("fan_event.enriched", enrichment(world, uid())) == sync.SKIPPED
+    event_id, _ = world.event()
+    world.apply("fan_event.deleted", {"id": event_id, "userId": world.user})
+    assert world.apply("fan_event.enriched", enrichment(world, event_id)) == sync.SKIPPED
+    clean(session, settings)
+
+
+def test_consent_regained_accepts_a_fresh_enrichment(world, session, settings):
+    world.match_world()
+    world.fan()
+    event_id, _ = world.event()
+    world.apply("fan_event.enriched", enrichment(world, event_id), version=9)
+    world.apply("consent.changed", {"userId": world.user, "memoryAi": False, "chatMemory": False}, version=2)
+    world.apply("consent.changed", {"userId": world.user, "memoryAi": True, "chatMemory": False}, version=3)
+    # Rıza geri alınınca sürüm de silindi: yeniden üretilen zenginleştirme daha küçük sürümle de girer.
+    assert world.apply("fan_event.enriched", enrichment(world, event_id), version=1) == sync.APPLIED
+    clean(session, settings)
