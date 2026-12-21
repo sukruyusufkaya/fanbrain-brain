@@ -244,6 +244,15 @@ def _fan_event_enriched(tx: ManagedTransaction, p: dict, v: int, s: Settings) ->
         model=p["model"], version=p["version"]).single()
     if not row["c"]:
         return SKIPPED  # aynı ya da daha yeni zenginleştirme zaten var
+    emb = p.get("embedding")
+    if emb and not sensitive and (p.get("text") or p.get("caption")):
+        # Model ve boyut API katmanında denetlendi (embedding_mismatch).
+        tx.run("MATCH (e:FanEvent {id: $id}) SET e.embedding = $vector, e.embeddingModel = $model, e:Recallable",
+               id=p["eventId"], vector=[float(x) for x in emb["vector"]], model=emb["model"]).consume()
+    else:
+        # Vektörsüz zenginleştirme: metin değişmiş olabilir, eski vektör yanlış aday üretir.
+        tx.run("MATCH (e:FanEvent {id: $id}) REMOVE e.embedding, e.embeddingModel, e:Recallable",
+               id=p["eventId"]).consume()
     for kind, match in _ENTITY_MATCH.items():
         refs = sorted({e["id"] for e in p.get("entities") or [] if e["type"] == kind})
         if refs:  # bilinmeyen varlık sessizce atlanır: düğüm yoksa bağ da yok

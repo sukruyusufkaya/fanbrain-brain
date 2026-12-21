@@ -91,10 +91,14 @@ güvenlidir (`fan_events` için `(ref_table, ref_id)` tekil).
 
 ## 7. AiGateway eklemeleri (Faz 3)
 
-- `ai-features.ts`: yeni grup `embed`, yeni tier `embed`; özellik anahtarları `memory_embed`, `knowledge_embed`
-  (`onFailure: 'skip'` — vektörsüz kayıt yine yazılır, sonra tamamlanır).
-- `ai-gateway.service.ts`: `embed(feature, texts[])`; sağlayıcıda OpenAI uyumlu `/embeddings`, `dimensions: 1024`.
-- Her çağrı `ai_usage`'a yazılır. Model değişince beyin eski vektörleri reddeder; Backend yeniden üretir.
+- `ai-features.ts`: yeni grup `embed`, yeni tier `embed`; özellik anahtarı `memory_embed`
+  (`onFailure: 'skip'` — vektörsüz kayıt yine yazılır, sonra tamamlanır). `knowledge_embed` Faz 5'te.
+- `ai-gateway.service.ts`: `embed(feature, texts[], { dimensions })`; sağlayıcıda OpenAI uyumlu `/embeddings`.
+  `embed` grubu hippo-ai'ye gidemez; konsolda motoru "her zaman kendi".
+- Tier'ın modeli konsolda (`ai.config` → `models.embed`) ayarlanır; boşken vektör üretilmez. Uzunluk
+  `BRAIN_EMBED_DIM` (varsayılan 1024). İkisi beynin `EMBEDDING_MODEL` / `EMBEDDING_DIM` değeriyle aynı olmalı:
+  Backend beynin `/v1/health` yanıtını 10 dakikada bir okur, uyuşmazlıkta para harcamadan durur.
+- Her çağrı `ai_usage`'a yazılır.
 
 ## 8. İstemciler (Faz 7)
 
@@ -152,3 +156,42 @@ atlanır. Kendi sürüm alanı vardır (`enrichSyncVersion`), olayın yapısal s
 2. Hassas işaretli olayda metin, açıklama ve duygu hiçbir katmanda yoktur.
 3. Rıza kapanınca Postgres'te ve beyinde zenginleştirme kalmaz; yeniden açılınca yeniden üretilir.
 4. Model kapalı ya da hatalıyken kayıt yazılır; iş üç denemeden sonra bırakılır.
+
+## 11. Faz 3: vektör ve `recall()`
+
+**Yazma.** Perception bir okumayı yazınca `embed-memory` işi kuyruğa girer (anahtar olay + zenginleştirmenin son
+yazımı). İş (`src/ai/fan-memory/memory-embedding.service.ts`) metin + açıklamanın vektörünü `memory_embed` ile
+üretir, `memory_embeddings`'e (Postgres, `REAL[]`, pgvector yok; arama beyinde) yazar ve `fan_event.enriched`'i
+bu kez `embedding` ile yeniden yollar. Hepsi tek işlemde, rıza ve okumanın güncelliği yeniden okunarak.
+
+- Aynı metin (sha256) aynı modelle iki kez ödenmez; rıza geri gelince ya da Perception yeniden okuyunca saklı
+  vektör kullanılır.
+- Hassas ya da metinsiz okumanın vektörü yoktur; varsa silinir.
+- Vektörsüz gelen `fan_event.enriched` beyindeki eski vektörü ve `:Recallable` etiketini kaldırır (metin değişmiş
+  olabilir). Vektörlü olan `embedding`, `embeddingModel` ve `:Recallable` yazar.
+- Rıza kapanınca bekleyen vektör işleri ve `memory_embeddings` satırları silinir. Satır olayla ve hesapla birlikte
+  gider (yabancı anahtar, `CASCADE`); her satırın tek sahibi vardır (`memory_embeddings_one_owner`).
+
+**Okuma.** `FanMemoryService.recall(userId, query, { matchId, playerRefs, k })`:
+
+1. `BRAIN_MODE` kapalıysa, beyin ayarlı değilse, taraftar bot ya da `memory_ai` açık değilse boş döner; model
+   çağrılmaz.
+2. Sorgunun vektörü `memory_embed` ile; `POST /v1/recall` 2,5 sn içinde yanıt vermezse boş.
+3. Beyin: sert filtre `userId`, `memoryAi = true`, `teamRef`, model; hassas olay aday değil. Taraftarın
+   `:Recallable` olayları üzerinde tam kNN, `skor = 0,60·cos + 0,25·e^(−gün/180) + 0,15·varlık` (aynı maç 1,
+   aynı oyuncu 0,5). Ağırlıklar `src/brain/recall.py`'de (açık karar D4).
+4. Yanıt taraftarın kendi `fan_events` satırlarıyla yeniden okunur: başkasının ya da silinmiş olay dönmez.
+5. `shadow`'da sorulur, sayı ve en iyi skor günlüğe yazılır (taraftarın sözü değil), sonuç kullanılmaz;
+   `on`'da kullanılır.
+
+`fanbrain_memories` aracı (sohbet ajanı) rıza ve sorgu varken kelime aramasının ve fotoğraf etiketlerinin yanına
+`recall()`'u ekler; kelimeyle bulunmayan en çok 5 anı `byMeaning: true` ile gelir.
+
+Henüz yok: small tier ile yeniden sıralama (§6 madde 4), taraftar bilgisi ve maç anısı türleri, `forget` ve
+`export` uçları, recall@k ölçümü.
+
+**Faz 3 kabul ölçütleri.**
+1. Rızasız taraftar için ne vektör üretilir ne arama yapılır.
+2. Aynı metin ikinci kez ödenmez; model uyuşmazlığında hiç ödenmez.
+3. Arama başka taraftarın, başka kulübün ya da hassas işaretli anıyı döndürmez.
+4. Beyin yavaş ya da kapalıyken sohbet bekletilmez; araç kelime aramasıyla yanıt verir.

@@ -16,7 +16,7 @@ from fastapi.responses import JSONResponse
 from neo4j import Driver
 from neo4j.exceptions import ServiceUnavailable
 
-from .. import invariants, sync
+from .. import invariants, recall, sync
 from ..config import MIN_SALT_LENGTH, MIN_TOKEN_LENGTH, Settings, load_settings
 from ..db import detect, make_driver
 from ..migrate import schema_version
@@ -114,16 +114,29 @@ def create_app(settings: Settings | None = None, driver: Driver | None = None) -
             removed = sess.execute_write(sync.delete_fan, user_id, s)
         return JSONResponse(content={"removed": removed})
 
+    @app.post("/v1/recall", dependencies=[Depends(require_token)])
+    async def recall_memories(request: Request) -> JSONResponse:
+        try:
+            query = recall.parse_query(await request.json(), s)
+        except ValueError as exc:
+            raise ApiError(422, "invalid_request", "gövde JSON olmalı") from exc
+        except recall.RecallError as exc:
+            raise ApiError(422, exc.code, exc.detail) from exc
+        if query is None:
+            return JSONResponse(content={"items": []})
+        with request.app.state.driver.session(database=s.neo4j_database) as sess:
+            items = sess.execute_read(recall.recall, query, s)
+        return JSONResponse(content={"items": items})
+
     def not_implemented(phase: str):
         def handler() -> None:
             raise ApiError(501, "not_implemented", f"{phase}'te açılır")
         return handler
 
     for method, path, phase in (
-        ("post", "/v1/recall", "Faz 3"),
         ("post", "/v1/knowledge/search", "Faz 5"),
-        ("post", "/v1/fans/{user_id}/forget", "Faz 3"),
-        ("get", "/v1/fans/{user_id}/export", "Faz 3"),
+        ("post", "/v1/fans/{user_id}/forget", "Faz 6"),
+        ("get", "/v1/fans/{user_id}/export", "Faz 6"),
     ):
         getattr(app, method)(path, dependencies=[Depends(require_token)])(not_implemented(phase))
 

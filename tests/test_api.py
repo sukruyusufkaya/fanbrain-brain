@@ -112,9 +112,20 @@ def test_delete_fan_endpoint(client, auth):
 
 
 @pytest.mark.parametrize("method, path", [
-    ("post", "/v1/recall"), ("post", "/v1/knowledge/search"), ("post", f"/v1/fans/{USER}/forget"),
+    ("post", "/v1/knowledge/search"), ("post", f"/v1/fans/{USER}/forget"),
     ("get", f"/v1/fans/{USER}/export"),
 ])
 def test_later_phase_endpoints(client, auth, method, path):
     assert getattr(client, method)(path).status_code == 401
     assert getattr(client, method)(path, headers=auth).status_code == 501
+
+
+def test_recall_route(client, auth, settings):
+    body = {"userId": USER, "teamRef": "test-team", "queryEmbedding": emb()}
+    assert client.post("/v1/recall", json=body).status_code == 401
+    res = client.post("/v1/recall", json=body, headers=auth)
+    assert res.status_code == 200 and res.json() == {"items": []}  # böyle bir taraftar yok
+    res = client.post("/v1/recall", json=body | {"queryEmbedding": emb(model="other")}, headers=auth)
+    assert res.status_code == 422 and res.json()["error"] == "embedding_mismatch"
+    res = client.post("/v1/recall", content=b"not json", headers=auth | {"content-type": "application/json"})
+    assert res.status_code == 422
