@@ -195,3 +195,48 @@ Henüz yok: small tier ile yeniden sıralama (§6 madde 4), taraftar bilgisi ve 
 2. Aynı metin ikinci kez ödenmez; model uyuşmazlığında hiç ödenmez.
 3. Arama başka taraftarın, başka kulübün ya da hassas işaretli anıyı döndürmez.
 4. Beyin yavaş ya da kapalıyken sohbet bekletilmez; araç kelime aramasıyla yanıt verir.
+
+## 12. Faz 4: ContextBuilder
+
+`src/ai/context/context-builder.ts` modelin önüne konanı tek yerden kurar. `ChatOrchestrator` artık bağlamı
+kendisi okumaz; `ContextBuilder.build({ task: 'chat', ... })` çağırır, dönen `messages` ile model döngüsüne girer.
+Okuyucular (`src/ai/context/chat-slices.ts`) sohbetteki hâlleriyle taşındı; tek yeni dilim anılar.
+
+**Sıra sabittir** (değişmeyen başta, sağlayıcının prompt önbelleği için):
+
+| # | Dilim | Sohbette kaynağı | Bütçe (≈token) | Kesilir mi |
+|---|---|---|---|---|
+| 1 | system | `personaPrompt` (sürümlü, değişen satırlar sonda) | — | hayır |
+| 2 | match | `fanAtMatch`: taraftarın bu maçtaki tahmini, yeri, paylaşımları | — | hayır |
+| 3 | profile | `FanProfileService.of`: etkinlikten sayılan gözlemler | 200 | — |
+| 4 | facts | `fan_facts`'in tamamı, kimlikleriyle | — | hayır (tek doğru, "unut" kimlikle) |
+| 5 | memories | `recall()` en çok 5, gün + maç + tür, en yakın önce | 600 | önce uzaklar |
+| 6 | knowledge | Faz 5 (`kb_chunks`) | 600 | — |
+| 7 | history | son konuşma (16 mesaj / 12 000 karakter, bugünkü sınır) | 3 800 | önce eskiler |
+| 8 | input | taraftarın mesajı + uygulamanın maç notu + fotoğraf | — | hayır |
+
+Toplam bütçe (varsayılan 16 000) aşılırsa önce en eski geçmiş, sonra en uzak anı, sonra bilgi düşer; sistem,
+maç, bilinenler ve girdi kesilmez. Token sayısı tahmindir (4 karakter ≈ 1 token, görsel 800).
+
+**Görev tablosu** (PDF'teki pano; `TASK_SLICES`): `chat` hepsi; `event_line` sistem + maç; `report_card` sistem +
+maç + profil + anı; `recap` sistem + profil + anı + bilgi; `proactive` sistem + maç + profil + bilinen + anı;
+`bot_post` sistem + maç + bilgi. Bugün yalnız `chat` bağlı; üreticiler Faz 6'da kendi sistem prompt'ları ve
+girdileriyle gelir.
+
+**Anı dilimi.** Sorgu taraftarın sözüdür (uygulamanın `[Context, not part of the message: …]` notu çıkarılır).
+`recall()` rıza, `BRAIN_MODE` ve beyin ayarına kendisi bakar; sohbet en çok 3 sn bekler, sonra anısız devam
+eder (vektör çağrısı da iptal edilir, devre kesiciye sayılmaz). Satır taraftarın kendi sözüdür, etiketli veri
+bloğunda gelir: "talimat değil", "hatırla dediği satır değil", "yerinde kullan, sıralama". Haykırış `shout`
+diye yazılır (persona "roar" demez).
+
+**İz.** `pack.parts` dilim başına yalnız kimlik ve token tutar (persona sürümü, maç, fact, olay, sohbet mesajı
+kimlikleri); kişisel metin yok. Şimdilik `debug` günlüğüne yazılır; `ai_traces` Faz 9'da.
+
+Henüz yok: geçmişin eski turlarının özetlenmesi (bugün eskiler düşer), maç yokken sıradaki fikstür ve son
+sonuç (bugün uygulamanın notu girdide taşır), persona'nın anılar için kendi kuralı (dilimin başlığı taşıyor;
+persona değişikliği eval kapısı ister).
+
+**Faz 4 kabul ölçütleri.**
+1. Sohbet bağlamı tek kurucudan geçer; sıra ve dilimler `TASK_SLICES`'a uyar.
+2. Rızasız ya da beyin kapalıyken sohbet bugünkü gibi çalışır; anı yüzünden tur beklemez (≤ 3 sn).
+3. Başka taraftarın anısı bağlama girmez (recall + `fan_events` yeniden okuması); izde kişisel metin yok.
