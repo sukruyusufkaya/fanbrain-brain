@@ -220,8 +220,8 @@ maç, bilinenler ve girdi kesilmez. Token sayısı tahmindir (4 karakter ≈ 1 t
 
 **Görev tablosu** (PDF'teki pano; `TASK_SLICES`): `chat` hepsi; `event_line` sistem + maç; `report_card` sistem +
 maç + profil + anı; `recap` sistem + profil + anı + bilgi; `proactive` sistem + maç + profil + bilinen + anı;
-`bot_post` sistem + maç + bilgi. Bugün yalnız `chat` bağlı; üreticiler Faz 6'da kendi sistem prompt'ları ve
-girdileriyle gelir.
+`bot_post` sistem + maç + bilgi. `chat` ve dört üretici bağlı (§14); `report_card`, `recap`
+ve `proactive` Faz 7–8'de gelir.
 
 **Anı dilimi.** Sorgu taraftarın sözüdür (uygulamanın `[Context, not part of the message: …]` notu çıkarılır).
 `recall()` rıza, `BRAIN_MODE` ve beyin ayarına kendisi bakar; sohbet en çok 3 sn bekler, sonra anısız devam
@@ -278,3 +278,46 @@ değil; bu taraftar hakkında değil; skor, tarih ve sayı araçlardan" der.
 1. Onaysız içerik ne vektörlenir ne aranır; onayı kalkan içerik bir sonraki çalışmada iki taraftan da silinir.
 2. Başka kulübün bilgisi aramaya girmez; `_app` herkesin aramasına girer.
 3. Değişmeyen içerik ikinci kez ödenmez ve beyne yeniden yollanmaz.
+
+## 14. Faz 6: üretici kalıbı
+
+**Kalıp** (`src/ai/generators/generator.ts`). Her üretici aynı sözleşmeyle konuşur:
+- **Kayıt ve görev:** `feature` (`ai-features.ts` kaydı) ve `task` (ContextBuilder görevi, dilimleri o seçer).
+- **Prompt ve girdi:** `system(facts)` ve `user(facts, refusedBecause)`. Gerçekleri kod hazırlar; skor, dakika,
+  isim ve sayı yalnız `facts` içinden gelir.
+- **Okuma:** `parse(text)` cevabı şekline göre okur; okunamayan cevap gerekçeli bir red sayılır.
+- **Denetim:** `check(facts, out)` iddia, ton ve uzunluğa bakar; gerekçe dönerse taslak reddedilir.
+- **Yedek:** `fallback(facts)` modelsiz şablondur ya da `null` (hiçbir şey söylenmez).
+- **Deneme:** `maxAttempts` 1 ya da 2; reddedilen taslak gerekçesiyle bir kez daha istenir.
+- **Bilgi:** `knowledge(facts)` isteğe bağlıdır; yalnız bilgi dilimi olan görevde (`bot_post`, `recap`) aranır.
+
+`GeneratorRunner` paketi `buildGenerator()` ile kurar: görevin sırasıyla sistem, varsa bilgi, sonra girdi.
+Sistem tarafındaki parçaları tek bir sistem metni yapar ve kapıyı çağırır.
+
+`generate` grubundaki bir özelliğin hatası "cevap yok" sayılır ve yedeğe düşer. `complete` grubundaki bir
+özelliğin hatası çağırana atılır; çünkü taşınmadan önce de öyleydi ve her servis kendi çalışmasında bu hatanın
+ne demek olduğuna kendisi karar veriyor. Sonuç `written` ya da `fallback` döner; deneme sayısı, ret gerekçeleri,
+son reddedilen taslak ve paketin parçaları (satır kimlikleri ve boyut, metin yok) da sonuçta gelir.
+
+**Taşınan üreticiler.** Prompt'lar, ayrıştırıcılar ve hata davranışı aynı kaldı; değişen, çağrının kalıptan
+geçmesi.
+
+| Üretici | Görev | Deneme | Okuma ve denetim | Yedek |
+|---|---|---|---|---|
+| `mood` (`polls/mood.service.ts`) | `event_line` | 1 | `asPoints`, madde yoksa red | yok |
+| `broadcast_line` (`simulation/broadcast.service.ts`) | `event_line` | 1 | metin olduğu gibi | yok |
+| `live_poll` (`live-polls/incident.ts`) | `event_line` | 1 | `parseIncident`, okunamazsa red | yok |
+| `kanarya_post` (`kanarya/kanarya.service.ts`) | `bot_post` | 2 | `validate`, sonra şekil → tekrar → taraftar sözü → `kanarya_check` | yok |
+
+Maç bilgisi bu dördünde zaten gerçeklerin içinde olduğu için ortak maç dilimi boş kalır. Kulüp botu henüz bilgi
+istemiyor; istediği gün `knowledge()` eklemek yeterli. Dördünün de yedeği yok: canlıda kalıplaşmış bir satır,
+satırsızlıktan kötüdür.
+
+**Altın setler.** Bu dört üreticinin ölçütleri şimdilik servislerinin mevcut testleri (prompt metni, ayrıştırma,
+red gerekçeleri). Gerçek modelle koşan değerlendirme Faz 9'da (`ai_traces` ve genişletilmiş eval).
+
+**Faz 6 kabul ölçütleri.**
+1. Dört üreticinin kapıya giden isteği taşımadan öncekiyle aynı (sistem, kullanıcı, `maxTokens`, `temperature`).
+2. Reddedilen taslak yalnız `maxAttempts` 2 ise ve gerekçesiyle yeniden istenir; model hatası tekrar
+   denenmez.
+3. Bilgi dilimi olmayan görev bilgi aramaz; arama düşerse üretici bilgisiz yazar.
