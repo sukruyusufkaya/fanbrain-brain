@@ -261,6 +261,46 @@ def _fan_event_enriched(tx: ManagedTransaction, p: dict, v: int, s: Settings) ->
     return APPLIED
 
 
+def _kb_document(tx: ManagedTransaction, p: dict, v: int, s: Settings) -> str:
+    """Operatör onaylı kulüp bilgisi (Faz 5): belge ve parçaları bütünüyle yeniden yazılır."""
+    if _tombstoned(tx, f"kb:{p['id']}"):
+        return SKIPPED  # silinmiş belge yeniden yaratılmaz (I7); Backend yeni kimlikle yollar
+    chunks = [{"id": c["id"], "ord": c["ord"], "text": c["text"],
+               "vector": [float(x) for x in c["embedding"]["vector"]] if c.get("embedding") else None,
+               "model": c["embedding"]["model"] if c.get("embedding") else None} for c in p["chunks"]]
+    row = tx.run("""
+        MERGE (d:KbDocument {id: $p.id}) WITH d WHERE coalesce(d.syncVersion, -1) < $v
+        SET d.teamRef = $p.teamRef, d.locale = $p.locale, d.kind = $p.kind, d.title = $p.title,
+            d.sourceUrl = $p.sourceUrl, d.approvedBy = $p.approvedBy, d.validFrom = datetime($p.validFrom),
+            d.syncVersion = $v
+        WITH d CALL (d) { MATCH (d)-[:HAS_CHUNK]->(c:KbChunk) WHERE NOT c.id IN $ids DETACH DELETE c }
+        WITH d CALL (d) { MATCH (d)-[r:ABOUT]->() DELETE r }
+        WITH d UNWIND $chunks AS ch
+        MERGE (c:KbChunk {id: ch.id})
+        SET c.documentId = d.id, c.teamRef = d.teamRef, c.locale = d.locale, c.ord = ch.ord, c.text = ch.text,
+            c.embedding = ch.vector, c.embeddingModel = ch.model
+        MERGE (d)-[:HAS_CHUNK]->(c)
+        WITH d, c, ch CALL (c, ch) { WITH c, ch WHERE ch.vector IS NOT NULL SET c:Recallable }
+        CALL (c, ch) { WITH c, ch WHERE ch.vector IS NULL REMOVE c:Recallable }
+        RETURN count(DISTINCT d) AS c""",
+        p={"title": None, "sourceUrl": None, **p}, v=v, ids=[c["id"] for c in chunks], chunks=chunks).single()
+    if not row["c"]:
+        return SKIPPED
+    for kind, match in _ENTITY_MATCH.items():
+        refs = sorted({e["id"] for e in p.get("entities") or [] if e["type"] == kind})
+        if refs:
+            tx.run(f"MATCH (d:KbDocument {{id: $id}}) UNWIND $refs AS ref {match} MERGE (d)-[:ABOUT]->(n)",
+                   id=p["id"], refs=refs).consume()
+    return APPLIED
+
+
+def _kb_document_deleted(tx: ManagedTransaction, p: dict, v: int, s: Settings) -> str:
+    tx.run("MATCH (d:KbDocument {id: $id}) OPTIONAL MATCH (d)-[:HAS_CHUNK]->(c:KbChunk) DETACH DELETE c, d",
+           id=p["id"]).consume()
+    _tombstone(tx, f"kb:{p['id']}")
+    return APPLIED
+
+
 HANDLERS: dict[str, Callable[[ManagedTransaction, dict, int, Settings], str]] = {
     "fan.upserted": _fan,
     "fan.deleted": _fan_deleted,
@@ -272,6 +312,8 @@ HANDLERS: dict[str, Callable[[ManagedTransaction, dict, int, Settings], str]] = 
     "fan_event.upserted": _fan_event,
     "fan_event.deleted": _fan_event_deleted,
     "fan_event.enriched": _fan_event_enriched,
+    "kb_document.upserted": _kb_document,
+    "kb_document.deleted": _kb_document_deleted,
 }
 
 

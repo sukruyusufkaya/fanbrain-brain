@@ -16,7 +16,7 @@ from fastapi.responses import JSONResponse
 from neo4j import Driver
 from neo4j.exceptions import ServiceUnavailable
 
-from .. import invariants, recall, sync
+from .. import invariants, knowledge, recall, sync
 from ..config import MIN_SALT_LENGTH, MIN_TOKEN_LENGTH, Settings, load_settings
 from ..db import detect, make_driver
 from ..migrate import schema_version
@@ -128,13 +128,24 @@ def create_app(settings: Settings | None = None, driver: Driver | None = None) -
             items = sess.execute_read(recall.recall, query, s)
         return JSONResponse(content={"items": items})
 
+    @app.post("/v1/knowledge/search", dependencies=[Depends(require_token)])
+    async def search_knowledge(request: Request) -> JSONResponse:
+        try:
+            query = knowledge.parse_query(await request.json(), s)
+        except ValueError as exc:
+            raise ApiError(422, "invalid_request", "gövde JSON olmalı") from exc
+        except knowledge.KnowledgeError as exc:
+            raise ApiError(422, exc.code, exc.detail) from exc
+        with request.app.state.driver.session(database=s.neo4j_database) as sess:
+            items = sess.execute_read(knowledge.search, query, s)
+        return JSONResponse(content={"items": items})
+
     def not_implemented(phase: str):
         def handler() -> None:
             raise ApiError(501, "not_implemented", f"{phase}'te açılır")
         return handler
 
     for method, path, phase in (
-        ("post", "/v1/knowledge/search", "Faz 5"),
         ("post", "/v1/fans/{user_id}/forget", "Faz 6"),
         ("get", "/v1/fans/{user_id}/export", "Faz 6"),
     ):
