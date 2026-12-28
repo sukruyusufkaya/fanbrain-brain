@@ -405,3 +405,46 @@ bildirim geçmişinden okunuyor); kararların yönetim panosu.
 2. Bir taraftara günde en çok bir maç dışı mesaj gider, eski akışlarınkiler de sayılır; aynı konu iki kez gitmez.
 3. Maç gününde (12 saat içinde maç) motor susar.
 4. Her aday için skor ve düşme nedeni `proactive_decisions`'ta okunur.
+
+## 17. Faz 9: `ai_traces` ve genişletilmiş eval
+
+Mimari pano 9'un çevrimiçi ve çevrimdışı ölçümü. Model çağrısı başına satır (`ai_usage`) ve sohbetin araç izi
+(`chat_tool_traces`) zaten vardı; Faz 9 bir çalışmanın bütününü, taraftarın tepkisini ve üreticilerin eval'ini ekler.
+
+**`ai_traces` (Backend).** Sohbet turu ya da üretici çalışması başına bir satır: tür, özellik, istek kimliği
+(sohbette taraftarın mesaj kimliği, `chat_tool_traces` ve `ai_usage` ile aynı), kanal, sonuç
+(`answered|empty|failed`, üreticide `written|fallback|silent`), bağlam dilimleri (dilim, satır kimlikleri, token;
+metin yok), kırpılan dilimler, istem sürümü (sohbette persona sürümü, üreticide sistem isteminin kısa özeti),
+model ve araç çağrısı sayısı, kart sayısı, reddedilen taslakların nedenleri, süre. 14 gün saklanır, hesapla silinir.
+- Üreticiler servislerin içinde `new` ile kurulduğu için izi enjeksiyonla değil `trace-sink.ts`'teki tek yazıcıyla
+  bırakır; yazıcı yokken (birim testleri, betikler) hiçbir şey yazılmaz. Kayıt hiçbir zaman çalışmayı düşürmez.
+- **Kalite sinyalleri** (15 dakikada bir, turdan 15 dk sonra, iki gün içinde): taraftar 10 dakika içinde aynı
+  sohbette yeniden yazdı mı (`continued`), cevaplanan mesajını sildi mi (`deleted`; taraftar yalnız kendi mesajını
+  silebilir), yarım saat içinde `fanbrain_forget` dedi mi (`forgot`).
+- **Erişim sinyali:** uygulamanın başlattığı bildirimlerin (§16) bildirim geçmişinden açılma oranı, türe göre.
+
+**Konsol uçları** (OWNER ve ADMIN): `GET /admin/ai/traces/board?days=1..14` (özellik başına çalışma, ıska oranı,
+p50/p95 süre, ortalama bağlam tokenı, devam/silme/unut oranı, ikinci taslak oranı; en pahalı taraftarlar, yalnız
+kimlik ve token, `ai_usage`'den; proaktif bildirim açılma oranı) ve `GET /admin/ai/traces?userId&requestId&feature`
+(tek çalışma görünümü). Maliyet `GET /admin/ai/usage`'de kalır. Konsol ekranı Web deposunda yapılacak.
+
+**Çevrimdışı ölçüm.**
+- `src/ai/evals/criteria.ts` (saf kod): çıktıdaki her sayı gerçeklerde var mı, uzunluk, satır sayısı, dil
+  (kısa satırda tr/en/de ayrımı), yasak sözler, gereken değinme; `recallAtK`; çıkış kapısı `regressions()` (bir
+  setin geçme oranı son koşudan düştüyse değişiklik çıkmaz).
+- `dev/gen-evals/` (Backend): `golden.mjs` altın setler (`mood`, `broadcast_line`, `live_poll`), `run.mjs` gerçek
+  modelde koşar, ölçütle puanlar, son koşuyu `last-run.json`'da tutar (git dışı), gerilemede çıkış kodu 1.
+  Koşu `ai_traces`'e yazılmaz. `dev/agent-evals/` sohbet ajanının senaryoları olarak yerinde kalır.
+- Beyin: `tests/test_recall_eval.py` sıralamanın recall@k'sini elle kurulmuş vektörlerle ölçer (recall@3 = 1,
+  recall@1 ≥ 0,75 beklenir).
+
+**Bilinçli olarak sonraya kalanlar.** Konsol ekranı (Web); `pilotUsers` (yeni davranışın önce pilot listeye
+açılması; bugün yalnız `chatUsers` sohbet motorunu seçer); hakem modelin üretici setlerini puanlaması;
+anket oylama ve karne paylaşma erişim sinyalleri; geri kalan üreticilerin (`kanarya_post`, `assistant_line`
+ve taşınmayanlar) altın setleri.
+
+**Faz 9 kabul ölçütleri.**
+1. Her sohbet turu ve her üretici çalışması tek bir `ai_traces` satırı bırakır; satırda taraftarın sözleri yoktur.
+2. Bir turun sinyalleri bir kez, taraftara tepki süresi tanındıktan sonra yazılır.
+3. Pano özellik başına ıska oranı, süre ve bağlam boyunu verir; maliyet `ai_usage`'den okunur.
+4. `dev/gen-evals/run.mjs` bir setin geçme oranı düşünce sıfırdan farklı çıkış koduyla biter.
