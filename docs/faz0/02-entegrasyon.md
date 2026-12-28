@@ -220,8 +220,8 @@ maç, bilinenler ve girdi kesilmez. Token sayısı tahmindir (4 karakter ≈ 1 t
 
 **Görev tablosu** (PDF'teki pano; `TASK_SLICES`): `chat` hepsi; `event_line` sistem + maç; `report_card` sistem +
 maç + profil + anı; `recap` sistem + profil + anı + bilgi; `proactive` sistem + maç + profil + bilinen + anı;
-`bot_post` sistem + maç + bilgi. `chat` ve dört üretici bağlı (§14); `report_card`, `recap`
-ve `proactive` Faz 7–8'de gelir.
+`bot_post` sistem + maç + bilgi. `chat` ve dört üretici bağlı (§14); profil dilimi Faz 7'den beri
+saklanan profili okur (§15). `report_card`, `recap` ve `proactive` üreticileri Faz 8'de gelir.
 
 **Anı dilimi.** Sorgu taraftarın sözüdür (uygulamanın `[Context, not part of the message: …]` notu çıkarılır).
 `recall()` rıza, `BRAIN_MODE` ve beyin ayarına kendisi bakar; sohbet en çok 3 sn bekler, sonra anısız devam
@@ -321,3 +321,42 @@ red gerekçeleri). Gerçek modelle koşan değerlendirme Faz 9'da (`ai_traces` v
 2. Reddedilen taslak yalnız `maxAttempts` 2 ise ve gerekçesiyle yeniden istenir; model hatası tekrar
    denenmez.
 3. Bilgi dilimi olmayan görev bilgi aramaz; arama düşerse üretici bilgisiz yazar.
+
+## 15. Faz 7: MemoryConsolidator ve `fan_profiles`
+
+PDF'in C panosu ("Maç sonu → karne ve bellek") ve 3. panodaki profil deposu. İkisi de koddan kurulur: model
+çağrısı yok, maliyet yok, olmayan bir an uydurulamaz.
+
+**Maç belleği (`match_memories`).** Son düdükten sonra yaşam döngüsü süpürmesi `consolidate-match` işini koyar
+(tahminler kapandıktan sonra, öteki işlerden 3 dakika geç; anahtar `consolidate-match:<maç>`). O maçta en az bir
+olayı (`fan_events`, sohbet hariç) olan her taraftar için bir satır: özet (skor, kulübün sonucu, nereden izlediği,
+tahmin ve tuttu mu, uygulamadaki tepki/gönderi/kükreme sayısı ve dakikaları, en güçlü an), duygu eğrisi
+(Perception'ın okuması, yalnız `memory_ai` rızasıyla, hassas işaretli olay hiç girmez), en çok 5 öne çıkan olay,
+`watchedAt`, `predictionHit` (doğru sonuç ya da tam skor). Satır ve `match_memory.upserted` aynı işlemde yazılır;
+beyin düğüm kimliği `userId:matchId`.
+- Bir olay silinince (`FanEventWriter.removeRefs`) o maçın belleği `stale` işaretlenir; saatlik geçiş yeniden
+  kurar, taraftarın o maçta olayı kalmadıysa satırı siler ve `match_memory.deleted` yollar (beyinde mezar taşı
+  `match_memory:<id>`).
+- Rıza geri alınınca Backend duygu eğrilerini boşaltır; beyin `consent.changed`'de kendi kopyasından siler.
+
+**Profil (`fan_profiles`).** `FanProfileService` artık sayıp unutmaz, saklar: (taraftar, kulüp) başına bir satır,
+`traits` (`since`, `favouritePlayers`, `watchHabit`, `predictionStyle`, `activity`), özellik başına kanıt
+(`{ count, lastAt }`) ve taraftarın gizlediği özellikler. Yeniden hesap: maç belleğinden hemen sonra, saatlik
+geçişte (son 8 günde etkinliği olan ve profili 20 saatten eski taraftar, geçiş başına en çok 500) ve okunduğunda
+24 saatten eskiyse. Gizlenen özellik asistanın satırlarına girmez, beyne gönderilmez, yeniden hesapta da gizli
+kalır. Duygu üslubu ve ton özellikleri yok: profil yalnız uygulamanın taraftara zaten gösterdiği davranıştan çıkar,
+rızaya bağlı okumalar girmez.
+- Uçlar: `GET /me/assistant-profile` (özellikler, kanıt, gizli mi), `PATCH /me/assistant-profile/:trait`
+  `{ hidden }`. Mobil ve web ekranları (§8) kendi depolarında yapılacak.
+- Beyin: `fan_profile.upserted` → `(:Fan)-[:HAS_PROFILE]->(:FanProfile {id: userId:teamRef})`; `favourites`
+  verilirse `FAVOURS` bağları (Backend bugün oyuncu kimliği bilmediği için göndermiyor; MVP oyları adla tutulur).
+
+**Bilinçli olarak sonraya kalanlar.** Maç belleğinin vektörü ve `recall()` adayı olması; karnenin
+(`report_card`) ve "geçen yıl bugün"ün `match_memories`'den okuması (Faz 8 üreticileri).
+
+**Faz 7 kabul ölçütleri.**
+1. Bitmiş bir maçta yalnız olayı olan taraftara bellek kurulur; aynı maç ikinci kez kurulunca satır sayısı değişmez.
+2. Rızasız ya da hassas olay duygu eğrisine girmez; rıza geri alınınca eğri iki tarafta da silinir.
+3. Gizlenen profil özelliği ne sohbet bağlamına ne beyne gider; yeniden hesap onu geri açmaz.
+4. Hesap silme iki tabloyu da siler (Postgres `ON DELETE CASCADE`, beyinde `fan.deleted`).
+

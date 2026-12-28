@@ -278,3 +278,90 @@ def test_consent_regained_accepts_a_fresh_enrichment(world, session, settings):
     # Rıza geri alınınca sürüm de silindi: yeniden üretilen zenginleştirme daha küçük sürümle de girer.
     assert world.apply("fan_event.enriched", enrichment(world, event_id), version=1) == sync.APPLIED
     clean(session, settings)
+
+
+# --- Faz 7: maç belleği ve profil -----------------------------------------------------------------------
+
+def memory(world, **over) -> dict:
+    return {"userId": world.user, "matchId": world.match, "teamRef": TEAM, "summary": "T 1-0 R; 1 tepki.",
+            "emotionCurve": [{"minute": 67, "label": "joy", "intensity": 0.9}], "highlights": [],
+            "watchedAt": "STADIUM", "predictionHit": True, "builtAt": TS, **over}
+
+
+def test_match_memory_links_fan_match_and_highlights(world, session, settings):
+    world.match_world()
+    world.fan()
+    event_id, _ = world.event()
+    assert world.apply("match_memory.upserted", memory(world, highlights=[event_id, uid()])) == sync.APPLIED
+    mid = sync.match_memory_id(world.user, world.match)
+    row = one(session, "MATCH (:Fan {id: $u})-[:REMEMBERS]->(m:MatchMemory {id: $id})-[:OF]->(:Match {id: $x}) "
+                       "RETURN m.summary AS s, m.emotionCurve AS c, COUNT { (m)-[:HIGHLIGHT]->() } AS h",
+              u=world.user, id=mid, x=world.match)
+    # Bilinmeyen olay kimliği bağ kurmaz.
+    assert (row["s"], row["h"]) == ("T 1-0 R; 1 tepki.", 1) and "joy" in row["c"]
+    # Eski sürüm yok sayılır, yenisi bağları baştan kurar.
+    assert world.apply("match_memory.upserted", memory(world, summary="eski"), version=0) == sync.SKIPPED
+    world.apply("match_memory.upserted", memory(world, summary="yeni"), version=2)
+    row = one(session, "MATCH (m:MatchMemory {id: $id}) RETURN m.summary AS s, COUNT { (m)-[:HIGHLIGHT]->() } AS h",
+              id=mid)
+    assert (row["s"], row["h"]) == ("yeni", 0)
+    clean(session, settings)
+
+
+def test_match_memory_needs_the_match_and_keeps_no_curve_without_consent(world, session, settings):
+    world.fan(memoryAi=False)
+    with pytest.raises(sync.SyncError) as info:
+        world.apply("match_memory.upserted", memory(world))
+    assert info.value.code == "match_not_found"
+    world.match_world()
+    world.apply("match_memory.upserted", memory(world))
+    row = one(session, "MATCH (m:MatchMemory {id: $id}) RETURN m.emotionCurve AS c",
+              id=sync.match_memory_id(world.user, world.match))
+    assert row["c"] is None
+    clean(session, settings)
+
+
+def test_consent_revocation_strips_the_curve(world, session, settings):
+    world.match_world()
+    world.fan()
+    world.apply("match_memory.upserted", memory(world))
+    world.apply("consent.changed", {"userId": world.user, "memoryAi": False, "chatMemory": False}, version=2)
+    row = one(session, "MATCH (m:MatchMemory {userId: $u}) RETURN m.emotionCurve AS c, m.summary AS s", u=world.user)
+    assert row["c"] is None and row["s"]
+    clean(session, settings)
+
+
+def test_deleted_match_memory_never_comes_back(world, session, settings):
+    world.match_world()
+    world.fan()
+    world.apply("match_memory.upserted", memory(world))
+    mid = sync.match_memory_id(world.user, world.match)
+    world.apply("match_memory.deleted", {"id": mid, "userId": world.user})
+    assert world.apply("match_memory.upserted", memory(world), version=9) == sync.SKIPPED
+    assert one(session, "MATCH (m:MatchMemory {userId: $u}) RETURN count(m) AS c", u=world.user)["c"] == 0
+    clean(session, settings)
+
+
+def profile(world, **over) -> dict:
+    return {"userId": world.user, "teamRef": TEAM, "traits": {"watchHabit": "ground"},
+            "evidence": {"watchHabit": {"count": 3, "lastAt": TS}},
+            "favourites": [{"playerRef": PLAYER, "score": 0.8, "evidence": 4, "lastAt": TS},
+                           {"playerRef": "test-unknown-player", "score": 0.2}],
+            "rebuiltAt": TS, **over}
+
+
+def test_profile_replaces_itself_and_its_favourites(world, session, settings):
+    world.match_world()
+    world.fan()
+    assert world.apply("fan_profile.upserted", profile(world)) == sync.APPLIED
+    row = one(session, "MATCH (f:Fan {id: $u})-[:HAS_PROFILE]->(p:FanProfile) "
+                       "RETURN p.id AS id, p.traits AS t, COUNT { (f)-[:FAVOURS]->() } AS fav", u=world.user)
+    assert row["id"] == f"{world.user}:{TEAM}" and "ground" in row["t"] and row["fav"] == 1
+    world.apply("fan_profile.upserted", profile(world, traits={}, favourites=[]), version=2)
+    row = one(session, "MATCH (f:Fan {id: $u})-[:HAS_PROFILE]->(p:FanProfile) "
+                       "RETURN p.traits AS t, COUNT { (f)-[:FAVOURS]->() } AS fav", u=world.user)
+    assert (row["t"], row["fav"]) == ("{}", 0)
+    world.apply("fan.deleted", {"userId": world.user}, version=3)
+    assert world.apply("fan_profile.upserted", profile(world), version=4) == sync.SKIPPED
+    assert one(session, "MATCH (p:FanProfile {userId: $u}) RETURN count(p) AS c", u=world.user)["c"] == 0
+    clean(session, settings)

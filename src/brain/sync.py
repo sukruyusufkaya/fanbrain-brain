@@ -71,6 +71,8 @@ def _apply_consent(tx: ManagedTransaction, user_id: str, memory_ai: bool, chat_m
         tx.run("MATCH (e:FanEvent {userId: $u})-[r:MENTIONS]->() DELETE r", u=user_id).consume()
         tx.run("MATCH (n:Personal {userId: $u}) REMOVE n.embedding, n.embeddingModel, n:Recallable",
                u=user_id).consume()
+        # Maç belleğinin duygu eğrisi zenginleştirmeden gelir (Faz 7).
+        tx.run("MATCH (m:MatchMemory {userId: $u}) REMOVE m.emotionCurve", u=user_id).consume()
     if not chat_memory:
         tx.run("MATCH (e:FanEvent {userId: $u, kind: 'chat'}) DETACH DELETE e", u=user_id).consume()
 
@@ -301,6 +303,73 @@ def _kb_document_deleted(tx: ManagedTransaction, p: dict, v: int, s: Settings) -
     return APPLIED
 
 
+# --- Faz 7: maç belleği ve profil -----------------------------------------------------------------------
+
+def match_memory_id(user_id: str, match_id: str) -> str:
+    """Bir taraftarın bir maçı tek düğümdür; kimlik ikisinden kurulur."""
+    return f"{user_id}:{match_id}"
+
+
+def _match_memory(tx: ManagedTransaction, p: dict, v: int, s: Settings) -> str:
+    mid = match_memory_id(p["userId"], p["matchId"])
+    if _tombstoned(tx, f"match_memory:{mid}", fan_tombstone_key(p["userId"], s)):
+        return SKIPPED
+    fan = _fan_exists(tx, p["userId"])
+    if fan is None:
+        raise SyncError("fan_not_found", f"taraftar {p['userId']} henüz yok; önce fan.upserted")
+    if not tx.run("MATCH (m:Match {id: $id}) RETURN m", id=p["matchId"]).single():
+        raise SyncError("match_not_found", f"maç {p['matchId']} henüz yok; önce match.upserted")
+    # Duygu eğrisi zenginleştirmeden gelir: rıza yoksa tutulmaz (W3).
+    curve = p.get("emotionCurve") if fan["memoryAi"] is True else None
+    row = tx.run("""
+        MATCH (f:Fan {id: $p.userId}), (x:Match {id: $p.matchId})
+        MERGE (m:MatchMemory:Personal {id: $id}) WITH f, x, m WHERE coalesce(m.syncVersion, -1) < $v
+        SET m.userId = $p.userId, m.teamRef = $p.teamRef, m.matchId = $p.matchId, m.summary = $p.summary,
+            m.emotionCurve = $curve, m.watchedAt = $p.watchedAt, m.predictionHit = $p.predictionHit,
+            m.builtAt = datetime($p.builtAt), m.syncVersion = $v
+        MERGE (f)-[:REMEMBERS]->(m) MERGE (m)-[:OF]->(x)
+        WITH m CALL (m) { MATCH (m)-[r:HIGHLIGHT]->() DELETE r }
+        WITH m CALL (m) { UNWIND $highlights AS eid
+          MATCH (e:FanEvent {id: eid, userId: $p.userId}) MERGE (m)-[:HIGHLIGHT]->(e) }
+        RETURN count(m) AS c""",
+        id=mid, v=v, p={"watchedAt": None, "predictionHit": None, **p},
+        curve=json.dumps(curve, ensure_ascii=False) if curve else None,
+        highlights=list(p.get("highlights") or [])).single()
+    return APPLIED if row["c"] else SKIPPED
+
+
+def _match_memory_deleted(tx: ManagedTransaction, p: dict, v: int, s: Settings) -> str:
+    tx.run("MATCH (m:MatchMemory {id: $id, userId: $u}) DETACH DELETE m", id=p["id"], u=p["userId"]).consume()
+    _tombstone(tx, f"match_memory:{p['id']}")
+    return APPLIED
+
+
+def _fan_profile(tx: ManagedTransaction, p: dict, v: int, s: Settings) -> str:
+    """Davranıştan çıkan kalıcı profil (Faz 7). Her yeniden hesap öncekinin yerine geçer."""
+    if _tombstoned(tx, fan_tombstone_key(p["userId"], s)):
+        return SKIPPED
+    if _fan_exists(tx, p["userId"]) is None:
+        raise SyncError("fan_not_found", f"taraftar {p['userId']} henüz yok; önce fan.upserted")
+    row = tx.run("""
+        MATCH (f:Fan {id: $p.userId})
+        MERGE (n:FanProfile:Personal {id: $id}) WITH f, n WHERE coalesce(n.syncVersion, -1) < $v
+        SET n.userId = $p.userId, n.teamRef = $p.teamRef, n.traits = $traits, n.evidence = $evidence,
+            n.rebuiltAt = datetime($p.rebuiltAt), n.syncVersion = $v
+        MERGE (f)-[:HAS_PROFILE]->(n)
+        WITH f, n CALL (f) { MATCH (f)-[r:FAVOURS]->() DELETE r }
+        WITH f, n CALL (f) { UNWIND $favourites AS fav
+          MATCH (pl:Player {playerRef: fav.playerRef})
+          MERGE (f)-[r:FAVOURS]->(pl)
+          SET r.score = fav.score, r.evidence = fav.evidence,
+              r.lastAt = CASE WHEN fav.lastAt IS NULL THEN null ELSE datetime(fav.lastAt) END }
+        RETURN count(n) AS c""",
+        id=f"{p['userId']}:{p['teamRef']}", v=v, p=p,
+        traits=json.dumps(p.get("traits") or {}, ensure_ascii=False, sort_keys=True),
+        evidence=json.dumps(p.get("evidence") or {}, ensure_ascii=False, sort_keys=True),
+        favourites=[{"evidence": None, "lastAt": None, **f} for f in p.get("favourites") or []]).single()
+    return APPLIED if row["c"] else SKIPPED
+
+
 HANDLERS: dict[str, Callable[[ManagedTransaction, dict, int, Settings], str]] = {
     "fan.upserted": _fan,
     "fan.deleted": _fan_deleted,
@@ -312,6 +381,9 @@ HANDLERS: dict[str, Callable[[ManagedTransaction, dict, int, Settings], str]] = 
     "fan_event.upserted": _fan_event,
     "fan_event.deleted": _fan_event_deleted,
     "fan_event.enriched": _fan_event_enriched,
+    "match_memory.upserted": _match_memory,
+    "match_memory.deleted": _match_memory_deleted,
+    "fan_profile.upserted": _fan_profile,
     "kb_document.upserted": _kb_document,
     "kb_document.deleted": _kb_document_deleted,
 }
