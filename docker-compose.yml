@@ -1,5 +1,5 @@
 # Yerel geliştirme: `docker compose up -d neo4j` (testler için yeter), `docker compose up -d` (beyin dahil).
-# Canlı kurulum Faz 8'de ayrı yazılır; orada portlar dışarı açılmaz.
+# Canlı kurulum: deploy/production/docker-compose.yml (orada portlar dışarı açılmaz).
 services:
   neo4j:
     image: mirror.gcr.io/library/neo4j:2025-community

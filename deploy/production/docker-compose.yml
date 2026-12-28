@@ -1,0 +1,78 @@
+# Canlı kurulum (2026-12-28): Fanbrain-Server, Coolify'ın Traefik'inin arkası.
+#
+#   cd /opt/fanbrain-brain && docker compose -f deploy/production/docker-compose.yml --env-file deploy/production/.env up -d --build
+#
+# - Neo4j dışarıya hiçbir port açmaz; yalnız `internal` ağında beyinle konuşur.
+# - Beyin `coolify` ağına da girer: Traefik onu https://brain.fanbrain.app'te yayınlar
+#   (Let's Encrypt, Coolify'ın `letsencrypt` çözücüsü), aynı sunucudaki Backend de
+#   http://fanbrain-brain:8390 adresinden ağ içinden ulaşabilir.
+# - Gizli değerler deploy/production/.env'de (sunucuda üretilir, git dışı; örnek: .env.example).
+# - Bellek sınırları 8 GB'lık ortak sunucuya göre: başka uygulamalar da çalışıyor.
+name: fanbrain-brain
+
+services:
+  neo4j:
+    image: mirror.gcr.io/library/neo4j:2025-community
+    container_name: fanbrain-brain-neo4j
+    restart: unless-stopped
+    environment:
+      NEO4J_AUTH: neo4j/${NEO4J_PASSWORD:?NEO4J_PASSWORD .env içinde olmalı}
+      NEO4J_server_memory_heap_initial__size: 512m
+      NEO4J_server_memory_heap_max__size: 512m
+      NEO4J_server_memory_pagecache_size: 512m
+    volumes:
+      - neo4j-data:/data
+      - neo4j-logs:/logs
+    networks: [internal]
+    mem_limit: 1536m
+    healthcheck:
+      test: ["CMD-SHELL", "cypher-shell -u neo4j -p \"$${NEO4J_AUTH#neo4j/}\" 'RETURN 1' >/dev/null 2>&1"]
+      interval: 10s
+      timeout: 5s
+      retries: 18
+
+  brain:
+    build:
+      context: ../..
+    image: fanbrain-brain:latest
+    container_name: fanbrain-brain
+    restart: unless-stopped
+    depends_on:
+      neo4j:
+        condition: service_healthy
+    environment:
+      NEO4J_URI: bolt://neo4j:7687
+      NEO4J_USERNAME: neo4j
+      NEO4J_PASSWORD: ${NEO4J_PASSWORD}
+      NEO4J_DATABASE: neo4j
+      BRAIN_SERVICE_TOKEN: ${BRAIN_SERVICE_TOKEN:?BRAIN_SERVICE_TOKEN .env içinde olmalı}
+      BRAIN_HASH_SALT: ${BRAIN_HASH_SALT:?BRAIN_HASH_SALT .env içinde olmalı}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-text-embedding-3-small}
+      EMBEDDING_DIM: ${EMBEDDING_DIM:-1024}
+    networks: [internal, coolify]
+    mem_limit: 512m
+    labels:
+      - traefik.enable=true
+      - traefik.docker.network=coolify
+      - traefik.http.services.fanbrain-brain.loadbalancer.server.port=8390
+      - traefik.http.routers.fanbrain-brain-plain.entrypoints=http
+      - traefik.http.routers.fanbrain-brain-plain.rule=Host(`${BRAIN_HOST:-brain.fanbrain.app}`)
+      - traefik.http.routers.fanbrain-brain-plain.middlewares=fanbrain-brain-https
+      - traefik.http.middlewares.fanbrain-brain-https.redirectscheme.scheme=https
+      - traefik.http.routers.fanbrain-brain.entrypoints=https
+      - traefik.http.routers.fanbrain-brain.rule=Host(`${BRAIN_HOST:-brain.fanbrain.app}`)
+      - traefik.http.routers.fanbrain-brain.tls=true
+      - traefik.http.routers.fanbrain-brain.tls.certresolver=letsencrypt
+      - traefik.http.routers.fanbrain-brain.service=fanbrain-brain
+
+volumes:
+  neo4j-data:
+    name: fanbrain-brain-neo4j-data
+  neo4j-logs:
+    name: fanbrain-brain-neo4j-logs
+
+networks:
+  internal:
+    name: fanbrain-brain-internal
+  coolify:
+    external: true
