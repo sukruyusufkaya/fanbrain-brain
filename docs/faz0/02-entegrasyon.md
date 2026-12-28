@@ -221,7 +221,8 @@ maç, bilinenler ve girdi kesilmez. Token sayısı tahmindir (4 karakter ≈ 1 t
 **Görev tablosu** (PDF'teki pano; `TASK_SLICES`): `chat` hepsi; `event_line` sistem + maç; `report_card` sistem +
 maç + profil + anı; `recap` sistem + profil + anı + bilgi; `proactive` sistem + maç + profil + bilinen + anı;
 `bot_post` sistem + maç + bilgi. `chat` ve dört üretici bağlı (§14); profil dilimi Faz 7'den beri
-saklanan profili okur (§15). `report_card`, `recap` ve `proactive` üreticileri Faz 8'de gelir.
+saklanan profili okur (§15). Faz 8'in ProactiveEngine'i (§16) metnini koddan yazar; `report_card`, `recap`
+ve `proactive` model üreticileri hâlâ bağlı değil.
 
 **Anı dilimi.** Sorgu taraftarın sözüdür (uygulamanın `[Context, not part of the message: …]` notu çıkarılır).
 `recall()` rıza, `BRAIN_MODE` ve beyin ayarına kendisi bakar; sohbet en çok 3 sn bekler, sonra anısız devam
@@ -360,3 +361,47 @@ rızaya bağlı okumalar girmez.
 3. Gizlenen profil özelliği ne sohbet bağlamına ne beyne gider; yeniden hesap onu geri açmaz.
 4. Hesap silme iki tabloyu da siler (Postgres `ON DELETE CASCADE`, beyinde `fan.deleted`).
 
+## 16. Faz 8: ProactiveEngine ve Karar
+
+Maç dışı günde uygulamanın kendiliğinden başlattığı mesaj (mimari pano 6 ve D). Tetikleyici yalnız aday
+üretir, göndermez; Karar taraftar başına en çok bir aday seçer; seçilen bildirim kapısından (`PushService.notify`)
+gider. Şüphede gönderilmez: sessizlik, alakasız bir mesajdan iyidir.
+
+**Akış.** Saatlik denetim her kulüp için kulübün saatiyle 11:00'den sonra günde bir `proactive-run` işi kuyruğa
+koyar. İş, kulübün 12 saat içinde maçı varsa hiçbir şey yapmaz (maç günü kendi akışlarıyla konuşur). Sonra:
+1. Adaylar (`src/ai/proactive/proactive.triggers.ts`):
+   - `anniversary`: taraftarın maç belleklerinden (§15) bugünün tarihine denk gelen önceki yıllardaki maç
+     (`dayWindows` + `yearsAgoAt`, "geçen yıl bugün" ile aynı takvim kuralı, 29 Şubat dahil). İlgi: olay sayısı,
+     statta izleme, tutan tahmin. Konu `anniversary:<maç>:<yıl>`, yani aynı maç her yıl bir kez.
+   - `long_silence`: kulübün maçı üç gün içindeyse, son olayı 14 gün önce ile 44 gün önce arasında olan taraftar.
+     Sessizlik uzadıkça tazelik düşer, 44. günde sıfırlanır: unutulmuş taraftar dürtülmez. Konu `long_silence:<maç>`.
+   - Maça 3 saat, ilk 11, gol ve maç sonu aday değildir: bunların akışı ve anahtarı zaten var.
+2. Karar (`src/ai/decide/decision.ts`, saf kod): önce kurallar, sonra skor.
+   - Kurallar: aynı konu bir daha yok; günde en çok bir maç dışı mesaj; aynı türden sonra bekleme (yıl dönümü
+     3 gün, sessizlik 21 gün); son on gönderiyle kelime örtüşmesi 0,6 ve üstüyse at; skor 0,35'in altındaysa at.
+   - Skor = ilgi × tazelik × yorgunluk × yanıt. Yorgunluk 1 / (1 + son 7 günün gönderileri); yanıt, bu türden
+     önceki bildirimlerin açılma oranı (bildirim geçmişindeki `read_at`, Laplace düzeltmeli).
+   - Eski maç dışı akışlar da sayılır: WhatsApp'ın haftalık özeti ve ay kapanışı, `month_closed` ve `tier_up`
+     bildirimleri yorgunluğa ve günlük sınıra girer.
+3. Gönderim: yalnız `pushOffday` açık, bot olmayan taraftar; metin taraftarın dilinde (en, de, tr), bildirim
+   geçmişine aynı sözcüklerle düşer. Yeni bildirim türü `proactive`, taraftarın maç dışı anahtarına bağlı.
+
+**Kayıt.** Her karar `proactive_decisions`'a yazılır: aday, skor, sonuç (`SENT`, `SHADOW`, `DROPPED`) ve neden.
+Gönderilenler sonraki kararın yorgunluğu ve geri bildirimidir. 90 gün saklanır, hesapla birlikte silinir.
+
+**Kip.** `PROACTIVE_MODE=off|shadow|on`, varsayılan `off`. `shadow` her şeyi karar verip yazar ve hiçbir şey
+göndermez; gölge seçimler gölgedeki yorgunluğa sayılır, böylece canlıya geçmeden skorlar okunabilir.
+
+**Metin.** Kod yazar, model çağrılmaz: her iddia taraftarın kendi satırından gelir (skor, yıl, stat, tahmin).
+Pano D'nin denetçisi bu yüzden yalnız benzerlik kuralıdır.
+
+**Bilinçli olarak sonraya kalanlar.** Model yazımlı `proactive`, `recap` ve `report_card` üreticileri; WhatsApp
+kanalı (24 saat dışında onaylı şablon gerekir); haftalık özet, efsane hikâyesi, anket ve kulüp botu gönderisinin
+aday havuzuna girmesi (bugün kendi akışlarıyla gidiyorlar); geri bildirimin `fan_events`'e yazılması (bugün
+bildirim geçmişinden okunuyor); kararların yönetim panosu.
+
+**Faz 8 kabul ölçütleri.**
+1. `off` kipte hiçbir aday üretilmez; `shadow` kipte kararlar yazılır, hiçbir bildirim gitmez.
+2. Bir taraftara günde en çok bir maç dışı mesaj gider, eski akışlarınkiler de sayılır; aynı konu iki kez gitmez.
+3. Maç gününde (12 saat içinde maç) motor susar.
+4. Her aday için skor ve düşme nedeni `proactive_decisions`'ta okunur.
