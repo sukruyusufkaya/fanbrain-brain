@@ -106,3 +106,40 @@ def test_recall_refuses_another_model_and_skips_other_kinds(world, settings):
     assert info.value.code == "invalid_request"
     assert recall.parse_query(base | {"kinds": ["fact"]}, settings) is None
     assert sync.APPLIED  # modül yüklendi
+
+
+def days_ago(days: float) -> str:
+    from datetime import datetime, timedelta, timezone
+    return (datetime.now(timezone.utc) - timedelta(days=days)).isoformat().replace("+00:00", "Z")
+
+
+def at_cosine(c: float, side: int) -> list[float]:
+    """Sorgu `axis(1)` iken cosine'i tam `c` olan vektör; `side` farklı ilgisiz eksen."""
+    weights = [0.0] * (side + 1)
+    weights[0], weights[side] = c, math.sqrt(1 - c * c)
+    return axis(*weights)
+
+
+def test_a_new_but_unrelated_memory_does_not_bury_the_right_old_one(world, driver, settings, session):
+    # Gerçek embedding'lerdeki gibi: ilgili ile ilgisizin cosine farkı küçük (0,77'ye 0,72).
+    exam, _ = world.event(createdAt="2015-05-10T18:00:00Z")
+    weather, _ = world.event(createdAt=days_ago(7))
+    snack, _ = world.event(createdAt=days_ago(30))
+    embedded(world, exam, at_cosine(0.772, 1), text="Ertesi gün sınavım vardı, maç yüzünden çalışamadım")
+    embedded(world, weather, at_cosine(0.72, 2), text="Bugün hava buz gibi")
+    embedded(world, snack, at_cosine(0.60, 3), text="Çekirdek, çay, koltuk")
+    items = ask(world, driver, settings, axis(1))
+    assert items[0]["ownerId"] == exam
+    assert items[0]["signals"]["relevance"] == 1.0
+    clean(session, settings)
+
+
+def test_among_equally_relevant_memories_the_newer_comes_first(world, driver, settings, session):
+    old, _ = world.event(createdAt="2019-03-01T18:00:00Z")
+    new, _ = world.event(createdAt=days_ago(3))
+    other, _ = world.event(createdAt=days_ago(1))
+    embedded(world, old, at_cosine(0.80, 1), text="Derbide ağladım")
+    embedded(world, new, at_cosine(0.80, 2), text="Derbide yine ağladım")
+    embedded(world, other, at_cosine(0.50, 3), text="Bilet aldım")
+    assert [i["ownerId"] for i in ask(world, driver, settings, axis(1))] == [new, old, other]
+    clean(session, settings)

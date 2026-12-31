@@ -178,8 +178,8 @@ bu kez `embedding` ile yeniden yollar. Hepsi tek işlemde, rıza ve okumanın g�
    çağrılmaz.
 2. Sorgunun vektörü `memory_embed` ile; `POST /v1/recall` 2,5 sn içinde yanıt vermezse boş.
 3. Beyin: sert filtre `userId`, `memoryAi = true`, `teamRef`, model; hassas olay aday değil. Taraftarın
-   `:Recallable` olayları üzerinde tam kNN, `skor = 0,60·cos + 0,25·e^(−gün/180) + 0,15·varlık` (aynı maç 1,
-   aynı oyuncu 0,5). Ağırlıklar `src/brain/recall.py`'de (açık karar D4).
+   `:Recallable` olayları üzerinde tam kNN, `skor = 0,70·ilgi + 0,15·e^(−gün/180)·ilgi + 0,15·varlık`;
+   ilgi = havuzdaki en yakın cosine'e göre 0..1 (aynı maç 1, aynı oyuncu 0,5; ayrıntı 01-graf-semasi §recall). Ağırlıklar `src/brain/recall.py`'de (açık karar D4).
 4. Yanıt taraftarın kendi `fan_events` satırlarıyla yeniden okunur: başkasının ya da silinmiş olay dönmez.
 5. `shadow`'da sorulur, sayı ve en iyi skor günlüğe yazılır (taraftarın sözü değil), sonuç kullanılmaz;
    `on`'da kullanılır.

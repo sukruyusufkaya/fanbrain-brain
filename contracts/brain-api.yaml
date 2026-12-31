@@ -60,6 +60,7 @@ components:
           properties:
             cosine: { type: [number, "null"] }
             recency: { type: number }
+            relevance: { type: number, description: "Havuzdaki en yakına göre anlam, 0..1" }
             entity: { type: number }
     KnowledgeQuery:
       type: object

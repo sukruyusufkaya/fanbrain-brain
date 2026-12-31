@@ -13,9 +13,15 @@ from neo4j import ManagedTransaction
 
 from .config import Settings
 
-# Başlangıç ağırlıkları (açık karar D4: recall@k ölçümüyle ayarlanır).
-W_COSINE, W_RECENCY, W_ENTITY = 0.60, 0.25, 0.15
+# Ağırlıklar (açık karar D4: recall@k ölçümüyle ayarlanır).
+# Gerçek embedding'lerde ilgili ve ilgisiz anının cosine farkı küçüktür (0,05 gibi);
+# ham cosine'e yenilik eklemek yeniyi her şeyin önüne geçirir. Bu yüzden:
+# - anlam, taraftarın anı havuzunda en yakına göre 0..1 ölçeklenir (`relevance`);
+# - yenilik bu ilgiyle çarpılır: ilgili anılar arasında yeniyi öne alır, ilgisizi kaldırmaz.
+W_RELEVANCE, W_RECENCY, W_ENTITY = 0.70, 0.15, 0.15
 RECENCY_DAYS = 180.0
+# Havuzdaki cosine aralığı bundan darsa anılar anlamca ayrışmıyor sayılır: yenilik karar verir.
+MIN_SPREAD = 0.05
 SAME_MATCH, SAME_PLAYER = 1.0, 0.5
 MAX_K = 50
 
@@ -73,12 +79,20 @@ def recall(tx: ManagedTransaction, q: RecallQuery, s: Settings) -> list[dict]:
         WITH e, vector.similarity.cosine(e.embedding, $vector) AS cosine,
              CASE WHEN e.createdAt > datetime() THEN 0
                   ELSE duration.inSeconds(e.createdAt, datetime()).seconds / 86400.0 END AS days
-        WITH e, cosine, exp(-days / {RECENCY_DAYS}) AS recency,
+        WITH collect({{e: e, cosine: cosine, days: days}}) AS pool
+        WITH pool, reduce(hi = -1.0, r IN pool | CASE WHEN r.cosine > hi THEN r.cosine ELSE hi END) AS best,
+                   reduce(lo = 1.0, r IN pool | CASE WHEN r.cosine < lo THEN r.cosine ELSE lo END) AS worst
+        UNWIND pool AS r
+        WITH r.e AS e, r.cosine AS cosine, exp(-r.days / {RECENCY_DAYS}) AS recency,
+             1.0 - (best - r.cosine) / CASE WHEN best - worst > {MIN_SPREAD} THEN best - worst
+                                            ELSE {MIN_SPREAD} END AS relevance
+        WITH e, cosine, recency, relevance,
              CASE WHEN $match IS NOT NULL AND e.matchId = $match THEN {SAME_MATCH}
                   WHEN size($players) > 0 AND EXISTS {{ (e)-[:MENTIONS]->(p:Player) WHERE p.playerRef IN $players }}
                   THEN {SAME_PLAYER} ELSE 0.0 END AS entity
         RETURN e.id AS id, coalesce(e.text, e.caption) AS text, e.createdAt AS at, e.matchId AS matchId,
-               cosine, recency, entity, {W_COSINE} * cosine + {W_RECENCY} * recency + {W_ENTITY} * entity AS score
+               cosine, recency, relevance, entity,
+               {W_RELEVANCE} * relevance + {W_RECENCY} * recency * relevance + {W_ENTITY} * entity AS score
         ORDER BY score DESC, at DESC LIMIT $limit""",
         u=q.user_id, team=q.team_ref, model=s.embedding_model, vector=q.vector,
         match=q.match_id, players=q.player_refs, limit=q.limit)
@@ -86,5 +100,5 @@ def recall(tx: ManagedTransaction, q: RecallQuery, s: Settings) -> list[dict]:
         "ownerType": "event", "ownerId": r["id"], "text": r["text"],
         "when": r["at"].iso_format(), "matchId": r["matchId"], "score": round(r["score"], 6),
         "signals": {"cosine": round(r["cosine"], 6), "recency": round(r["recency"], 6),
-                    "entity": r["entity"]},
+                    "relevance": round(r["relevance"], 6), "entity": r["entity"]},
     } for r in rows]

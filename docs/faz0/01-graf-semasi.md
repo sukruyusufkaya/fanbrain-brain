@@ -115,7 +115,11 @@ Belgedeki `RecallQuery` / `RecallItem` arayüzü korunur (sözleşme: `contracts
 2. **Aday:** taraftarın `:Recallable` düğümleri üzerinde tam kNN (`vector.similarity.cosine`). Taraftar başına
    düğüm sayısı az olduğu için indeks gerekmez; `(:Personal {userId})` aralık indeksi yeter.
 3. **Hibrit skor** (başlangıç ağırlıkları, Faz 3'te ölçümle ayarlanır):
-   `skor = 0,60 · cosine + 0,25 · e^(−gün/180) + 0,15 · varlık`; varlık = aynı maç 1, aynı oyuncu 0,5.
+   `skor = 0,70 · ilgi + 0,15 · e^(−gün/180) · ilgi + 0,15 · varlık`; varlık = aynı maç 1, aynı oyuncu 0,5.
+   `ilgi = 1 − (en_iyi_cos − cos) / max(en_iyi_cos − en_kötü_cos, 0,05)`, taraftarın anı havuzu üzerinde.
+   Neden: gerçek embedding'lerde ilgili ile ilgisiz anının cosine farkı küçük (≈0,05); ham cosine'e
+   eklenen yenilik, yeni ama ilgisiz anıyı eski ve doğru anının önüne geçiriyordu (2026-12-31 düzeltmesi).
+   Yenilik ilgiyle çarpılır: ilgili anılar arasında yeniyi öne alır, ilgisiz anıyı yukarı taşımaz.
 4. **Yeniden sıralama** Backend'de, small tier ile, ilk 20 aday üzerinde. Beyin `candidates` kadar aday döndürür.
 5. **Rızasız taraftar** (`memoryAi = false`): vektör yok; aday yalnız zaman ve varlık sinyaliyle sıralanır.
 
